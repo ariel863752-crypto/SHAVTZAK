@@ -350,6 +350,25 @@ def test_result_is_never_worse_than_the_baseline():
     assert sc._rank(soldiers, res['metrics']) <= sc._rank(soldiers, res['baseline_metrics'])
 
 
+def test_board_layout():
+    """תצוגת הלוח: עמדות כעמודות, X כשהעמדה לא פעילה, ומשימות של יום שלם בצד"""
+    tasks = [T(1, 'ש"ג', 1, 3, 6, False, '17-8'), T(2, 'עמדה צהובה', 1, 3, 6, False, 'all'),
+             T(3, 'סיור', 3, 24, 0, True, 'all', roles='מפקד'), T(4, 'מטבח', 1, 24, 0, False, 'all')]
+    soldiers = squad(12) + [S(2000, roles='מפקד')]
+    res = multi(soldiers, tasks, 2, time_limit=5, day_start=480)
+    b = sc.board(res['rows'], 480)
+    assert [c['name'] for c in b['columns']] == ['ש"ג', 'עמדה צהובה']
+    assert [c['name'] for c in b['side']] == ['סיור', 'מטבח']
+    assert len(b['days']) == 2
+    d = b['days'][0]
+    assert [d['labels'][t] for t in d['times']] == ['08:00', '11:00', '14:00', '17:00', '20:00', '23:00', '02:00', '05:00']
+    assert d['cells'][1, d['times'][0]] is None                       # ש"ג לא פעיל ב-08:00
+    assert d['cells'][1, d['times'][3]]['names']                      # ב-17:00 יש שומר
+    patrol = d['side'][3]
+    assert len(patrol) == 3 and patrol[0]['role'] == 'מפקד'
+    assert len(d['side'][4]) == 1
+
+
 if __name__ == '__main__':
     import sys
     import time

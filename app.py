@@ -233,6 +233,10 @@ def to_excel(sheets: dict) -> bytes:
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine='xlsxwriter') as w:
         for name, df in sheets.items():
+            if isinstance(df, dict) and df.get('kind') == 'board':
+                ws = w.book.add_worksheet(name)
+                write_board_sheet(w.book, ws, df)
+                continue
             df.to_excel(w, index=False, sheet_name=name)
             wb, ws = w.book, w.sheets[name]
             ws.right_to_left()
@@ -245,6 +249,159 @@ def to_excel(sheets: dict) -> bytes:
                 ws.set_column(ci, ci, min(longest + 3, 45))
     return out.getvalue()
 
+
+
+# ══════════════════════════════════════════════════════════════════
+# תצוגת "לוח" — כמו שבצ"ק שנכתב ביד
+# ══════════════════════════════════════════════════════════════════
+_NAMED = [('צהוב', '#ffd966', '#1f1f1f', '#fff2cc'), ('כחול', '#4a86e8', '#ffffff', '#dbe7fb'),
+          ('ירוק', '#6aa84f', '#ffffff', '#d9ead3'), ('אדום', '#c00000', '#ffffff', '#f4cccc'),
+          ('אדומ', '#c00000', '#ffffff', '#f4cccc'), ('כתום', '#e69138', '#ffffff', '#fce5cd'),
+          ('כתומ', '#e69138', '#ffffff', '#fce5cd'), ('סגול', '#8e7cc3', '#ffffff', '#e4dff3'),
+          ('ש"ג', '#a6a6a6', '#1f1f1f', '#eeeeee')]
+_CYCLE = [('#7f9cbf', '#ffffff', '#e3eaf3'), ('#b4a7d6', '#1f1f1f', '#ece8f6'), ('#93c47d', '#1f1f1f', '#e6f1e1'),
+          ('#f6b26b', '#1f1f1f', '#fdebd8'), ('#76a5af', '#ffffff', '#e1eef0'), ('#c27ba0', '#ffffff', '#f3e1ea')]
+_SIDE = ('#1c3557', '#ffffff')          # כותרת של עמודות הצד (סיור, חמ"ל, מטבח)
+_ROLE = {'מפקד': ('#3c78d8', '#ffffff'), 'נהג': ('#6aa84f', '#ffffff')}
+
+
+def board_colors(cols):
+    """(רקע כותרת, צבע טקסט בכותרת, רקע תאים) לכל עמודה"""
+    out, k = {}, 0
+    for c in cols:
+        hit = next((v[1:] for v in _NAMED if v[0] in c['name']), None)
+        if hit is None:
+            hit = _CYCLE[k % len(_CYCLE)]
+            k += 1
+        out[c['task_no']] = hit
+    return out
+
+
+def board_html(b) -> str:
+    """הלוח כטבלת HTML. כל הימים בטבלה אחת, כמו בשבצ"ק שנכתב ביד."""
+    if not b['columns'] and not b['side']:
+        return ''
+    e = lambda x: str(x).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    colr = board_colors(b['columns'])
+    bd = 'border:1px solid #c8cfc6;'
+    th = f'{bd}padding:6px 8px;font-weight:700;text-align:center;white-space:nowrap;'
+    td = f'{bd}padding:4px 8px;text-align:center;white-space:nowrap;font-size:14px;'
+    h = ['<div style="overflow-x:auto;direction:rtl"><table style="border-collapse:collapse;'
+         'font-family:Heebo,Arial,sans-serif;direction:rtl;margin:4px 0 8px">', '<thead>']
+    if b['columns'] and b['side']:
+        h.append(f'<tr><th colspan="2" style="{th}background:#1c3557;color:#fff"></th>'
+                 f'<th colspan="{len(b["columns"])}" style="{th}background:#1c3557;color:#fff;font-size:17px">עמדות</th>'
+                 f'<th colspan="{len(b["side"])}" style="{th}background:#1c3557;color:#fff;font-size:17px">משימות יומיות</th></tr>')
+    h.append(f'<tr><th style="{th}background:#9fb7d1">יום</th><th style="{th}background:#9fb7d1">שעה</th>')
+    for c in b['columns']:
+        bg, fg, _ = colr[c['task_no']]
+        h.append(f'<th style="{th}background:{bg};color:{fg}">{e(c["name"])}</th>')
+    for c in b['side']:
+        h.append(f'<th style="{th}background:{_SIDE[0]};color:{_SIDE[1]}">{e(c["name"])}</th>')
+    h.append('</tr></thead><tbody>')
+    for d in b['days']:
+        times = d['times'] or [None]
+        n = len(times)
+        for i, t in enumerate(times):
+            top = 'border-top:3px solid #1c3557;' if i == 0 else ''
+            h.append('<tr>')
+            if i == 0:
+                h.append(f'<td rowspan="{n}" style="{td}{top}background:#f2f5f2;font-weight:800;font-size:17px">יום {d["day"]}</td>')
+            h.append(f'<td style="{td}{top}background:#e8eef5;font-weight:600">{d["labels"].get(t, "") if t is not None else ""}</td>')
+            for c in b['columns']:
+                cell = d['cells'].get((c['task_no'], t)) if t is not None else None
+                _, _, light = colr[c['task_no']]
+                if cell is None:
+                    h.append(f'<td style="{td}{top}background:#e6e6e6;color:#8a8a8a">X</td>')
+                    continue
+                txt = '<br>'.join(e(x) for x in cell['names'])
+                if cell['missing']:
+                    txt += ('<br>' if txt else '') + f'<b style="color:#c00000">חוסר{" ×" + str(cell["missing"]) if cell["missing"] > 1 else ""}</b>'
+                style = 'color:#6b6b6b;font-style:italic;' if cell['cont'] else ''
+                h.append(f'<td style="{td}{top}background:{light};{style}">{txt}</td>')
+            if i == 0:
+                for c in b['side']:
+                    items = d['side'].get(c['task_no'], [])
+                    parts = []
+                    for it in items:
+                        name = e(it['name']) if not it['missing'] else '<b style="color:#c00000">חוסר</b>'
+                        when = f'<span style="color:#5d6e5a;font-size:12px">{e(it["when"])} </span>' if it['when'] else ''
+                        if it['role']:
+                            bg, fg = _ROLE.get(it['role'], ('#76a5af', '#ffffff'))
+                            parts.append(f'<div style="margin:2px 0">{when}<span style="background:{bg};color:{fg};'
+                                         f'border-radius:3px;padding:1px 6px;font-size:12px;font-weight:700">{e(it["role"])}</span> '
+                                         f'<b>{name}</b></div>')
+                        else:
+                            parts.append(f'<div style="margin:2px 0">{when}{name}</div>')
+                    h.append(f'<td rowspan="{n}" style="{td}{top}vertical-align:middle;background:#ffffff;min-width:120px">'
+                             f'{"".join(parts) or "—"}</td>')
+            h.append('</tr>')
+    h.append('</tbody></table></div>')
+    return ''.join(h)
+
+
+def write_board_sheet(wb, ws, b):
+    """הלוח כגיליון Excel מעוצב: כותרות צבעוניות, יום ממוזג, X לעמדה לא פעילה, ורשימות בצד."""
+    ws.right_to_left()
+    F = lambda **k: wb.add_format({'border': 1, 'align': 'center', 'valign': 'vcenter', 'font_name': 'Arial', **k})
+    colr = board_colors(b['columns'])
+    nc, ns = len(b['columns']), len(b['side'])
+    title = F(bold=True, font_size=14, fg_color='#1c3557', font_color='#ffffff')
+    ws.merge_range(0, 0, 0, 1, '', title)
+    if nc:
+        (ws.merge_range(0, 2, 0, 1 + nc, 'עמדות', title) if nc > 1 else ws.write(0, 2, 'עמדות', title))
+    if ns:
+        (ws.merge_range(0, 2 + nc, 0, 1 + nc + ns, 'משימות יומיות', title) if ns > 1 else ws.write(0, 2 + nc, 'משימות יומיות', title))
+    head = F(bold=True, fg_color='#9fb7d1')
+    ws.write(1, 0, 'יום', head)
+    ws.write(1, 1, 'שעה', head)
+    for j, c in enumerate(b['columns']):
+        bg, fg, _ = colr[c['task_no']]
+        ws.write(1, 2 + j, c['name'], F(bold=True, fg_color=bg, font_color=fg))
+    for j, c in enumerate(b['side']):
+        ws.write(1, 2 + nc + j, c['name'], F(bold=True, fg_color=_SIDE[0], font_color=_SIDE[1]))
+    xfmt = F(fg_color='#e6e6e6', font_color='#8a8a8a')
+    tfmt = F(bold=True, fg_color='#e8eef5')
+    dfmt = F(bold=True, font_size=14, fg_color='#f2f5f2')
+    sfmt = F(text_wrap=True, fg_color='#ffffff')
+    cell_fmt = {k: F(fg_color=v[2], text_wrap=True) for k, v in colr.items()}
+    cont_fmt = {k: F(fg_color=v[2], text_wrap=True, italic=True, font_color='#6b6b6b') for k, v in colr.items()}
+    miss_fmt = {k: F(fg_color=v[2], text_wrap=True, bold=True, font_color='#c00000') for k, v in colr.items()}
+    r = 2
+    for d in b['days']:
+        times = d['times'] or [None]
+        n = len(times)
+        label = f'יום {d["day"]}'
+        (ws.merge_range(r, 0, r + n - 1, 0, label, dfmt) if n > 1 else ws.write(r, 0, label, dfmt))
+        for i, t in enumerate(times):
+            ws.write(r + i, 1, d['labels'].get(t, '') if t is not None else '', tfmt)
+            for j, c in enumerate(b['columns']):
+                cell = d['cells'].get((c['task_no'], t)) if t is not None else None
+                if cell is None:
+                    ws.write(r + i, 2 + j, 'X', xfmt)
+                    continue
+                txt = '\n'.join(cell['names'])
+                if cell['missing']:
+                    txt = (txt + '\n' if txt else '') + 'חוסר' + (f' ×{cell["missing"]}' if cell['missing'] > 1 else '')
+                fmt = miss_fmt if cell['missing'] else (cont_fmt if cell['cont'] else cell_fmt)
+                ws.write(r + i, 2 + j, txt, fmt[c['task_no']])
+        for j, c in enumerate(b['side']):
+            lines = []
+            for it in d['side'].get(c['task_no'], []):
+                who = 'חוסר' if it['missing'] else it['name']
+                lines.append(' '.join(x for x in (it['when'], (it['role'] + ':') if it['role'] else '', who) if x))
+            txt = '\n'.join(lines) or '—'
+            col = 2 + nc + j
+            (ws.merge_range(r, col, r + n - 1, col, txt, sfmt) if n > 1 else ws.write(r, col, txt, sfmt))
+        r += n
+    ws.set_column(0, 0, 9)
+    ws.set_column(1, 1, 8)
+    ws.set_column(2, 1 + nc, 13)
+    if ns:
+        ws.set_column(2 + nc, 1 + nc + ns, 20)
+    ws.freeze_panes(2, 2)
+    ws.fit_to_pages(1, 0)
+    ws.set_landscape()
 
 # ══════════════════════════════════════════════════════════════════
 # תרשימים
@@ -527,6 +684,11 @@ def render_schedule(rows, roster, day_start, key: str, summary=None, violations=
     בשבצ"ק של כמה ימים בוחרים איזה יום להציג; קובץ ה-Excel כולל תמיד את כל הימים."""
     absent = {int(d): [str(x) for x in sids] for d, sids in (absent or {}).items()}
     n_days = sc.num_days_of(rows)
+    # הלוח: כל הימים בטבלה אחת, כמו שבצ"ק שנכתב ביד
+    full_board = sc.board(rows, day_start)
+    st.html(board_html(full_board))
+    st.caption('X = העמדה לא פעילה בשעה הזו. משימות של יום שלם (כמו סיור ותורן מטבח) מופיעות בצד, '
+               'פעם אחת לכל יום.' + (' מתחת ללוח אפשר לבחור יום ולראות אותו על ציר זמן.' if n_days > 1 else ''))
     day = 1
     if n_days > 1:
         day = st.radio('איזה יום להציג', list(range(1, n_days + 1)), horizontal=True,
@@ -552,9 +714,9 @@ def render_schedule(rows, roster, day_start, key: str, summary=None, violations=
         st.dataframe(task_df, hide_index=True, **FULL)
 
     if n_days == 1:
-        sheets = {'לפי משימה': task_df, 'לפי חייל': grid_df}
+        sheets = {'שבצ"ק': full_board, 'לפי משימה': task_df, 'לפי חייל': grid_df}
     else:
-        sheets = {'לפי משימה': sc.task_table(rows, day_start)}
+        sheets = {'שבצ"ק': full_board, 'לפי משימה': sc.task_table(rows, day_start)}
         for d in range(1, n_days + 1):
             sheets[f'לפי חייל - יום {d}'] = sc.soldier_grid(
                 sc.rows_of_day(rows, d), roster, day_start, absent=absent.get(d, []))

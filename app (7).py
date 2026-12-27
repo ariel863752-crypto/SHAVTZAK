@@ -1,7 +1,7 @@
 """
 app.py — שבצ"ק: מערכת שיבוץ כוחות
 
-הרצה מקומית:
+הרצה מקומית: 
     pip install -r requirements.txt
     streamlit run app.py
 

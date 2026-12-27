@@ -4,7 +4,7 @@ app.py — שבצ"ק: מערכת שיבוץ כוחות
 הרצה מקומית:
     pip install -r requirements.txt
     streamlit run app.py
-
+ 
 הגדרות שנקבעות מחוץ לקוד (ב-Streamlit Cloud: Settings → Secrets):
     ADMIN_PASSWORD = "..."      סיסמת המשתמש admin, שרואה את מסך הניהול
     DATABASE_URL   = "..."      שורת החיבור לבסיס נתונים חיצוני (Postgres).

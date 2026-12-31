@@ -3,7 +3,7 @@ app.py — שבצ"ק: מערכת שיבוץ כוחות
 
 הרצה מקומית:
     pip install -r requirements.txt
-    streamlit run app.py  
+    streamlit run app.py
 
 הגדרות שנקבעות מחוץ לקוד (ב-Streamlit Cloud: Settings → Secrets):
     ADMIN_PASSWORD = "..."      סיסמת המשתמש admin, שרואה את מסך הניהול
@@ -148,7 +148,7 @@ def _secret(name: str, env: str):
 
 # גרסת האתר. משנים אותה בכל עדכון שמשנה את מבנה בסיס הנתונים: היא חלק ממפתח האתחול,
 # ולכן אחרי עדכון האתחול רץ שוב ומוסיף לבסיס הנתונים את העמודות החדשות.
-APP_VERSION = '2026-11-17'
+APP_VERSION = '2026-12-29'
 
 
 @st.cache_resource
@@ -181,13 +181,16 @@ ss.setdefault('view', None)
 # ══════════════════════════════════════════════════════════════════
 # תבניות ונתוני דוגמה
 # ══════════════════════════════════════════════════════════════════
-S_COLS = {'personal_id': 'מספר אישי', 'full_name': 'שם מלא', 'exemptions': 'פטורים',
-          'roles': 'הסמכות', 'blocked_hours': 'שעות חסימה', 'absences': 'ימי היעדרות'}
-T_COLS = {'task_no': 'מס"ד משימה', 'name': 'שם המשימה', 'required': 'סד"כ נדרש למשימה',
-          'shift_hours': 'משך משמרת', 'rest_hours': 'שעות מנוחה בין משימות',
-          'shared': 'אישור חפיפה בין משימות', 'active_hours': 'שעות פעילות',
-          'required_roles': 'הסמכה נדרשת', 'intensity': 'דירוג עצימות משימה (1-10)',
-          'blocked_roles': 'תפקידים חסומים', 'priority': 'קריטיות (1-10)'}
+# הסדר כאן הוא סדר העמודות בתבנית ובטבלאות העריכה. העמודות הראשונות הן החשובות;
+# כל השאר לא חובה, ותא ריק מקבל ברירת מחדל סבירה.
+S_COLS = {'full_name': 'שם מלא', 'roles': 'הסמכות', 'team': 'צוות', 'exemptions': 'פטורים',
+          'blocked_hours': 'שעות חסימה', 'absences': 'ימי היעדרות', 'personal_id': 'מספר אישי'}
+T_COLS = {'name': 'שם המשימה', 'required': 'כמה אנשים', 'shift_hours': 'משך משמרת (שעות)',
+          'active_hours': 'שעות פעילות', 'required_roles': 'הסמכה נדרשת', 'group': 'קבוצה',
+          'shared': 'יכולה לחפוף עם', 'same_team': 'מאותו צוות',
+          'rest_hours': 'מנוחה אחרי משמרת (שעות)', 'intensity': 'עצימות (1-10)',
+          'priority': 'קריטיות (1-10)', 'blocked_roles': 'תפקידים חסומים', 'task_no': 'מס"ד'}
+S_REQUIRED, T_REQUIRED = ('full_name',), ('name', 'required')
 
 
 def demo_rows():
@@ -198,34 +201,76 @@ def demo_rows():
     roles = {0: 'מפקד', 6: 'מפקד', 12: 'מפקד', 18: 'מפקד',
              1: 'נהג', 7: 'נהג', 13: 'נהג', 19: 'נהג', 4: 'נהג,חובש', 10: 'חובש'}
     blocked = {3: '08:30-12:00', 9: '14:00-18:00', 15: '06:00-10:30'}
-    exempt = {5: '104', 20: '105'}
+    exempt = {5: 'מטבח', 20: 'שמירה היקפית'}
     # ימי היעדרות משפיעים רק בשבצ"ק של כמה ימים: יום שלם, טווח ימים, או שעות ביום מסוים
     absences = {2: '3-4', 5: '2(8-12)', 14: '6-7', 20: '5', 22: '1(14-20), 7'}
-    s_rows = [{'personal_id': str(7001 + i), 'full_name': n, 'exemptions': exempt.get(i, ''),
-               'roles': roles.get(i, ''), 'blocked_hours': blocked.get(i, ''),
+    teams = ['צוות א', 'צוות ב', 'צוות ג']
+    s_rows = [{'personal_id': '', 'full_name': n, 'exemptions': exempt.get(i, ''),
+               'roles': roles.get(i, ''), 'team': teams[i // 8], 'blocked_hours': blocked.get(i, ''),
                'absences': absences.get(i, '')}
               for i, n in enumerate(names)]
-    t = lambda no, name, req, shift, rest, shared, hours, rr, inten, br, pr: {
-        'task_no': no, 'name': name, 'required': req, 'shift_hours': shift, 'rest_hours': rest,
-        'shared': shared, 'active_hours': hours, 'required_roles': rr, 'intensity': inten,
-        'blocked_roles': br, 'priority': pr}
+    t = lambda name, req, shift, hours, rr, group, ov, team, rest, inten, pr: {
+        'task_no': '', 'name': name, 'required': req, 'shift_hours': shift, 'active_hours': hours,
+        'required_roles': rr, 'group': group, 'shared': ov, 'same_team': team, 'rest_hours': rest,
+        'intensity': inten, 'blocked_roles': '', 'priority': pr}
     t_rows = [
-        t(101, 'ש"ג', 2, 4, 8, False, 'all', '', 6, '', 9),
-        t(102, 'סיור', 3, 6, 8, False, 'all', 'מפקד,נהג', 8, '', 8),
-        t(103, 'תצפית', 1, 3, 6, False, 'all', '', 5, '', 7),
-        t(104, 'מטבח', 2, 7, 4, False, '06:00-20:00', '', 4, 'מפקד', 3),
-        t(105, 'שמירה היקפית', 1, 4, 8, False, '22-6', '', 7, '', 8),
-        t(106, 'כוננות', 4, 24, 0, True, 'all', 'מפקד,נהג,חובש', 1, '', 6),
+        t('ש"ג', 2, 4, '', '', 'עמדות', '', False, 8, 6, 9),
+        t('תצפית', 1, 3, '', '', 'עמדות', '', False, 6, 5, 7),
+        t('שמירה היקפית', 1, 4, '22-6', '', 'עמדות', '', False, 8, 7, 8),
+        t('סיור', 3, 6, '', 'מפקד,נהג', 'משימות', '', False, 8, 8, 8),
+        t('מטבח', 2, 7, '06:00-20:00', '', 'משימות', '', False, 4, 4, 3),
+        t('כוננות', 4, '', '', 'מפקד,נהג', 'כוננות', 'עמדות', True, 0, 1, 6),
     ]
     return s_rows, t_rows
 
 
+def _ov_text(v) -> str:
+    if v is True:
+        return 'הכל'
+    if v is False or v is None:
+        return ''
+    t = str(v).strip()
+    return '' if t.lower() in ('false', '0', '0.0', 'nan', 'none', 'לא') else ('הכל' if t.lower() in ('true', '1', '1.0', 'כן') else t)
+
+
+def _truthy(v) -> bool:
+    return v is True or str(v).strip().lower() in ('true', '1', '1.0', 'כן', 'yes', 'v')
+
+
 def rows_to_frames(s_rows, t_rows):
-    s_df = pd.DataFrame([{S_COLS[k]: r.get(k, '') for k in S_COLS} for r in s_rows])
-    t_df = pd.DataFrame([{T_COLS[k]: r.get(k, '') for k in T_COLS} for r in t_rows])
-    if not t_df.empty:
-        t_df[T_COLS['shared']] = t_df[T_COLS['shared']].map(lambda v: bool(v) and str(v) not in ('0', 'False'))
+    """שורות (כמו שנשמרו) → טבלאות עם הכותרות העבריות של התבנית"""
+    def txt(v):
+        if v is None or (isinstance(v, float) and v != v):
+            return ''
+        t = str(v).strip()
+        t = t[:-2] if t.endswith('.0') else t
+        return '' if t.lower() in ('nan', 'none') else t
+    s_df = pd.DataFrame([{S_COLS[k]: txt(r.get(k, '')) for k in S_COLS} for r in s_rows],
+                        columns=list(S_COLS.values()))
+    t_out = []
+    for r in t_rows:
+        row = {}
+        for k, col in T_COLS.items():
+            v = r.get(k, '')
+            if k == 'shared':
+                row[col] = _ov_text(v)
+            elif k == 'same_team':
+                row[col] = _truthy(v)
+            elif k == 'task_no':
+                row[col] = '' if txt(v) in ('', '0') else txt(v)
+            else:
+                row[col] = txt(v)
+        t_out.append(row)
+    t_df = pd.DataFrame(t_out, columns=list(T_COLS.values()))
+    t_df[T_COLS['same_team']] = t_df[T_COLS['same_team']].astype(bool)
     return s_df, t_df
+
+
+def frames_to_rows(s_df, t_df):
+    """טבלאות (מקובץ או מטבלת העריכה באתר) → שורות. עמודה שחסרה פשוט נשארת ריקה."""
+    s_df = s_df.dropna(how='all') if s_df is not None else pd.DataFrame(columns=list(S_COLS.values()))
+    t_df = t_df.dropna(how='all') if t_df is not None else pd.DataFrame(columns=list(T_COLS.values()))
+    return sc.rows_from_excel(s_df, t_df)
 
 
 def to_excel(sheets: dict) -> bytes:
@@ -236,6 +281,10 @@ def to_excel(sheets: dict) -> bytes:
             if isinstance(df, dict) and df.get('kind') == 'board':
                 ws = w.book.add_worksheet(name)
                 write_board_sheet(w.book, ws, df)
+                continue
+            if isinstance(df, dict) and df.get('kind') == 'cards':
+                ws = w.book.add_worksheet(name)
+                write_cards_sheet(w.book, ws, df)
                 continue
             df.to_excel(w, index=False, sheet_name=name)
             wb, ws = w.book, w.sheets[name]
@@ -265,21 +314,77 @@ _SIDE = ('#1c3557', '#ffffff')          # כותרת של עמודות הצד (�
 _ROLE = {'מפקד': ('#3c78d8', '#ffffff'), 'נהג': ('#6aa84f', '#ffffff')}
 
 
+def now_il() -> datetime.datetime:
+    """השעה בישראל. השרת של Streamlit Cloud עובד לפי UTC."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(ZoneInfo('Asia/Jerusalem'))
+    except Exception:
+        return datetime.datetime.now()
+
+
+_HEB_DAYS = ['ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳', 'א׳']      # date.weekday(): 0 = יום שני
+
+
+def day_labels(n_days: int, start_date=None) -> dict:
+    """שם לכל יום בשבצ"ק: 'א׳ 03/01' אם יש תאריך התחלה, אחרת 'יום 1'"""
+    if isinstance(start_date, str) and start_date:
+        try:
+            start_date = datetime.date.fromisoformat(start_date)
+        except ValueError:
+            start_date = None
+    out = {}
+    for d in range(1, n_days + 1):
+        if isinstance(start_date, datetime.date):
+            day = start_date + datetime.timedelta(days=d - 1)
+            out[d] = f'יום {_HEB_DAYS[day.weekday()]} {day:%d/%m}'
+        else:
+            out[d] = f'יום {d}'
+    return out
+
+
+def span(start_min: int, end_min: int, day_start: int) -> str:
+    """'08:00–12:00', או 'מ-16:00 ל-24 שעות' למשמרת של יממה שלמה"""
+    a, b = sc.fmt_clock(start_min, day_start), sc.fmt_clock(end_min, day_start)
+    if end_min - start_min > sc.DAY:
+        return f'\u200f{(end_min - start_min) // 60} שעות מ-{a}'
+    if end_min - start_min == sc.DAY:
+        return f'\u200fיממה מ-{a}'                 # הסימן בהתחלה שומר על כיוון ימין-לשמאל באקסל
+    return f'{a}–{b}'
+
+
+def short_role(role) -> str:
+    """'נהג סוואנה / נהג טיגריס' → 'נהג'. הסמכה רגילה נשארת כמו שהיא."""
+    if not role:
+        return ''
+    opts = sc.role_options(role) if hasattr(sc, 'role_options') else [role]
+    if len(opts) > 1:
+        first = {o.split()[0] for o in opts}
+        return first.pop() if len(first) == 1 else ' / '.join(opts)
+    return str(role)
+
+
 def make_board(rows: list, day_start: int) -> dict:
     """
-    השבצ"ק בתצוגת "לוח", כמו שמפקדים כותבים אותו ביד:
+    השבצ"ק בתצוגת "לוח", כמו שמפקדים כותבים אותו ביד (עותק של sc.board, כדי שהאתר לא ייפול
+    אם scheduler.py שבשרת ישן יותר):
       • שורה לכל שעת התחלה של משמרת, מקובצות לפי ימים.
-      • עמודה לכל עמדה (משימה בלעדית עם משמרות קצרות מ-12 שעות). תא ריק מסומן X כשהעמדה לא פעילה.
-      • משימות של יום שלם או כוננות (סיור, תורן מטבח) מופיעות בצד, כרשימה אחת לכל יום.
-    rows: כל השורות (דקות מתחילת התקופה). מחזיר מבנה שמשמש גם את האתר וגם את קובץ ה-Excel.
+      • עמודה לכל משימה עם משמרות קצרות מ-12 שעות, מסודרות לפי קבוצת המשימה. X = לא פעילה בשעה הזו.
+      • משימות של יום שלם (משמרת של 12 שעות ומעלה) מופיעות בצד, כרשימה אחת לכל יום.
     """
-    is_side = lambda r: bool(r['shared']) or (r['end_min'] - r['start_min']) >= 12 * 60
-    cols, side = {}, {}
+    is_side = lambda r: (r['end_min'] - r['start_min']) >= 12 * 60
+    cols, side, grp, order = {}, {}, {}, []
     for r in rows:
         target = side if is_side(r) else cols
         target.setdefault(r['task_no'], r['task_name'])
-    cols = [{'task_no': k, 'name': cols[k]} for k in sorted(cols)]
-    side = [{'task_no': k, 'name': side[k]} for k in sorted(side)]
+        g = r.get('group') or ''
+        grp.setdefault(r['task_no'], g)
+        if g not in order:
+            order.append(g)
+    rank = {g: i for i, g in enumerate(order)}
+    key = lambda k: (rank[grp.get(k, '')], k)
+    cols = [{'task_no': k, 'name': cols[k], 'group': grp.get(k, '')} for k in sorted(cols, key=key)]
+    side = [{'task_no': k, 'name': side[k], 'group': grp.get(k, '')} for k in sorted(side, key=key)]
     days = []
     for d in range(1, sc.num_days_of(rows) + 1):
         day_rows = sc.rows_of_day(rows, d)
@@ -291,7 +396,7 @@ def make_board(rows: list, day_start: int) -> dict:
             for t in times:
                 here = [r for r in mine if r['start_min'] <= t < r['end_min']]
                 if not here:
-                    cells[c['task_no'], t] = None                       # העמדה לא פעילה בשעה הזו: X
+                    cells[c['task_no'], t] = None                       # המשימה לא פעילה בשעה הזו: X
                     continue
                 started = [r for r in here if r['start_min'] == t]
                 use = started or here
@@ -308,12 +413,27 @@ def make_board(rows: list, day_start: int) -> dict:
             items = []
             for r in mine:
                 when = f"{sc.fmt_clock(r['start_min'], day_start)}–{sc.fmt_clock(r['end_min'], day_start)}" if several else ''
-                items.append({'role': r['role'] or '', 'when': when,
+                items.append({'role': r['role'] or '', 'when': when, 'start': sc.fmt_clock(r['start_min'], day_start),
+                              'span': span(r['start_min'], r['end_min'], day_start),
                               'name': r['soldier_name'] or '', 'missing': not r['personal_id']})
             lists[c['task_no']] = items
         days.append({'day': d, 'times': times, 'labels': {t: sc.fmt_clock(t, day_start) for t in times},
                      'cells': cells, 'side': lists})
     return {'kind': 'board', 'columns': cols, 'side': side, 'days': days}
+
+
+def board_header_groups(b) -> list:
+    """שורת הכותרת העליונה של הלוח: [(שם, כמה עמודות)], לפי קבוצות המשימות"""
+    out = []
+    for c in b['columns']:
+        g = c.get('group') or 'עמדות'
+        if out and out[-1][0] == g:
+            out[-1][1] += 1
+        else:
+            out.append([g, 1])
+    if b['side']:
+        out.append(['משימות ליום שלם', len(b['side'])])
+    return [tuple(x) for x in out]
 
 
 def board_colors(cols):
@@ -339,10 +459,13 @@ def board_html(b) -> str:
     td = f'{bd}padding:4px 8px;text-align:center;white-space:nowrap;font-size:14px;'
     h = ['<div style="overflow-x:auto;direction:rtl"><table style="border-collapse:collapse;'
          'font-family:Heebo,Arial,sans-serif;direction:rtl;margin:4px 0 8px">', '<thead>']
-    if b['columns'] and b['side']:
-        h.append(f'<tr><th colspan="2" style="{th}background:#1c3557;color:#fff"></th>'
-                 f'<th colspan="{len(b["columns"])}" style="{th}background:#1c3557;color:#fff;font-size:17px">עמדות</th>'
-                 f'<th colspan="{len(b["side"])}" style="{th}background:#1c3557;color:#fff;font-size:17px">משימות יומיות</th></tr>')
+    groups = board_header_groups(b)
+    if len(groups) > 1:
+        h.append(f'<tr><th colspan="2" style="{th}background:#1c3557;color:#fff"></th>')
+        for i, (g, n) in enumerate(groups):
+            sep = 'border-right:3px solid #ffffff;' if i else ''
+            h.append(f'<th colspan="{n}" style="{th}{sep}background:#1c3557;color:#fff;font-size:17px">{e(g)}</th>')
+        h.append('</tr>')
     h.append(f'<tr><th style="{th}background:#9fb7d1">יום</th><th style="{th}background:#9fb7d1">שעה</th>')
     for c in b['columns']:
         bg, fg, _ = colr[c['task_no']]
@@ -357,7 +480,8 @@ def board_html(b) -> str:
             top = 'border-top:3px solid #1c3557;' if i == 0 else ''
             h.append('<tr>')
             if i == 0:
-                h.append(f'<td rowspan="{n}" style="{td}{top}background:#f2f5f2;font-weight:800;font-size:17px">יום {d["day"]}</td>')
+                lab = (b.get('day_labels') or {}).get(d['day'], f'יום {d["day"]}')
+                h.append(f'<td rowspan="{n}" style="{td}{top}background:#f2f5f2;font-weight:800;font-size:16px">{e(lab)}</td>')
             h.append(f'<td style="{td}{top}background:#e8eef5;font-weight:600">{d["labels"].get(t, "") if t is not None else ""}</td>')
             for c in b['columns']:
                 cell = d['cells'].get((c['task_no'], t)) if t is not None else None
@@ -366,24 +490,30 @@ def board_html(b) -> str:
                     h.append(f'<td style="{td}{top}background:#e6e6e6;color:#8a8a8a">X</td>')
                     continue
                 txt = '<br>'.join(e(x) for x in cell['names'])
-                if cell['missing']:
-                    txt += ('<br>' if txt else '') + f'<b style="color:#c00000">חוסר{" ×" + str(cell["missing"]) if cell["missing"] > 1 else ""}</b>'
                 style = 'color:#6b6b6b;font-style:italic;' if cell['cont'] else ''
+                if cell['missing']:
+                    txt += ('<br>' if txt else '') + (f'<b style="color:#a4161a">למילוי'
+                                                      f'{" ×" + str(cell["missing"]) if cell["missing"] > 1 else ""}</b>')
+                    light, style = '#f8d7da', 'outline:2px dashed #a4161a;outline-offset:-3px;'
                 h.append(f'<td style="{td}{top}background:{light};{style}">{txt}</td>')
             if i == 0:
                 for c in b['side']:
                     items = d['side'].get(c['task_no'], [])
                     parts = []
+                    spans = {it['span'] for it in items}
+                    if len(spans) == 1:
+                        parts.append(f'<div style="color:#5d6e5a;font-size:12px;margin-bottom:4px">{e(spans.pop())}</div>')
                     for it in items:
-                        name = e(it['name']) if not it['missing'] else '<b style="color:#c00000">חוסר</b>'
                         when = f'<span style="color:#5d6e5a;font-size:12px">{e(it["when"])} </span>' if it['when'] else ''
-                        if it['role']:
-                            bg, fg = _ROLE.get(it['role'], ('#76a5af', '#ffffff'))
-                            parts.append(f'<div style="margin:2px 0">{when}<span style="background:{bg};color:{fg};'
-                                         f'border-radius:3px;padding:1px 6px;font-size:12px;font-weight:700">{e(it["role"])}</span> '
-                                         f'<b>{name}</b></div>')
+                        role = short_role(it['role'])
+                        if it['missing']:
+                            parts.append(f'<div style="margin:2px 0;background:#f8d7da;color:#a4161a;font-weight:800;'
+                                         f'border-radius:3px;padding:1px 6px">{when}{e(role) + ": " if role else ""}למילוי</div>')
+                        elif role:
+                            parts.append(f'<div style="margin:2px 0">{when}<b>{e(it["name"])}</b> '
+                                         f'<span style="color:#5d6e5a;font-size:12px">({e(role)})</span></div>')
                         else:
-                            parts.append(f'<div style="margin:2px 0">{when}{name}</div>')
+                            parts.append(f'<div style="margin:2px 0">{when}{e(it["name"])}</div>')
                     h.append(f'<td rowspan="{n}" style="{td}{top}vertical-align:middle;background:#ffffff;min-width:120px">'
                              f'{"".join(parts) or "—"}</td>')
             h.append('</tr>')
@@ -391,39 +521,59 @@ def board_html(b) -> str:
     return ''.join(h)
 
 
+def _comment(ws, r, c, reasons):
+    txt = 'משבצת ריקה: לא נמצא חייל שעומד בכל התנאים.'
+    if reasons:
+        txt += '\n' + '\n'.join(dict.fromkeys(reasons))
+    txt += '\nממלאים לפי שיקול דעת המפקד.'
+    ws.write_comment(r, c, txt, {'x_scale': 2.2, 'y_scale': 1.6, 'font_name': 'Arial'})
+
+
 def write_board_sheet(wb, ws, b):
-    """הלוח כגיליון Excel מעוצב: כותרות צבעוניות, יום ממוזג, X לעמדה לא פעילה, ורשימות בצד."""
+    """הלוח כגיליון Excel מעוצב: כותרות צבעוניות, יום ממוזג, X לעמדה לא פעילה, ורשימות בצד.
+    משבצת שלא אוישה נשארת ריקה, צבועה באדום, ועם הערה שמסבירה למה (עומדים עליה עם העכבר)."""
+    reasons = b.get('reasons') or {}
     ws.right_to_left()
     F = lambda **k: wb.add_format({'border': 1, 'align': 'center', 'valign': 'vcenter', 'font_name': 'Arial', **k})
     colr = board_colors(b['columns'])
     nc, ns = len(b['columns']), len(b['side'])
     title = F(bold=True, font_size=14, fg_color='#1c3557', font_color='#ffffff')
     ws.merge_range(0, 0, 0, 1, '', title)
-    if nc:
-        (ws.merge_range(0, 2, 0, 1 + nc, 'עמדות', title) if nc > 1 else ws.write(0, 2, 'עמדות', title))
-    if ns:
-        (ws.merge_range(0, 2 + nc, 0, 1 + nc + ns, 'משימות יומיות', title) if ns > 1 else ws.write(0, 2 + nc, 'משימות יומיות', title))
+    col = 2
+    for g, n in board_header_groups(b):
+        if n > 1:
+            ws.merge_range(0, col, 0, col + n - 1, g, title)
+        else:
+            ws.write(0, col, g, title)
+        col += n
     head = F(bold=True, fg_color='#9fb7d1')
     ws.write(1, 0, 'יום', head)
     ws.write(1, 1, 'שעה', head)
     for j, c in enumerate(b['columns']):
         bg, fg, _ = colr[c['task_no']]
-        ws.write(1, 2 + j, c['name'], F(bold=True, fg_color=bg, font_color=fg))
+        ws.write(1, 2 + j, '\u200f' + c['name'] + '\u200f', F(bold=True, fg_color=bg, font_color=fg))
     for j, c in enumerate(b['side']):
-        ws.write(1, 2 + nc + j, c['name'], F(bold=True, fg_color=_SIDE[0], font_color=_SIDE[1]))
+        ws.write(1, 2 + nc + j, '\u200f' + c['name'] + '\u200f', F(bold=True, fg_color=_SIDE[0], font_color=_SIDE[1]))
     xfmt = F(fg_color='#e6e6e6', font_color='#8a8a8a')
     tfmt = F(bold=True, fg_color='#e8eef5')
-    dfmt = F(bold=True, font_size=14, fg_color='#f2f5f2')
+    dfmt = F(bold=True, font_size=12, fg_color='#f2f5f2', text_wrap=True)
     sfmt = F(text_wrap=True, fg_color='#ffffff')
     cell_fmt = {k: F(fg_color=v[2], text_wrap=True) for k, v in colr.items()}
     cont_fmt = {k: F(fg_color=v[2], text_wrap=True, italic=True, font_color='#6b6b6b') for k, v in colr.items()}
-    miss_fmt = {k: F(fg_color=v[2], text_wrap=True, bold=True, font_color='#c00000') for k, v in colr.items()}
+    miss_fmt = {k: F(fg_color='#f8d7da', text_wrap=True, bold=True, font_color='#a4161a') for k in colr}
+    smiss = F(text_wrap=True, fg_color='#f8d7da', font_color='#a4161a', bold=True)
+    rich_f = {'ok': wb.add_format({'font_name': 'Arial', 'font_size': 11}),
+              'head': wb.add_format({'font_name': 'Arial', 'font_size': 9, 'font_color': '#5d6e5a'}),
+              'miss': wb.add_format({'font_name': 'Arial', 'font_size': 11, 'bold': True, 'font_color': '#c00000'})}
     r = 2
     for d in b['days']:
         times = d['times'] or [None]
         n = len(times)
-        label = f'יום {d["day"]}'
-        (ws.merge_range(r, 0, r + n - 1, 0, label, dfmt) if n > 1 else ws.write(r, 0, label, dfmt))
+        label = (b.get('day_labels') or {}).get(d['day'], f'יום {d["day"]}')
+        if n > 1:
+            ws.merge_range(r, 0, r + n - 1, 0, label, dfmt)
+        else:
+            ws.write(r, 0, label, dfmt)
         for i, t in enumerate(times):
             ws.write(r + i, 1, d['labels'].get(t, '') if t is not None else '', tfmt)
             for j, c in enumerate(b['columns']):
@@ -432,20 +582,42 @@ def write_board_sheet(wb, ws, b):
                     ws.write(r + i, 2 + j, 'X', xfmt)
                     continue
                 txt = '\n'.join(cell['names'])
-                if cell['missing']:
-                    txt = (txt + '\n' if txt else '') + 'חוסר' + (f' ×{cell["missing"]}' if cell['missing'] > 1 else '')
+                if cell['missing'] and txt:
+                    txt += '\n' + '\n'.join(['____'] * cell['missing'])     # מקום לכתוב שם
                 fmt = miss_fmt if cell['missing'] else (cont_fmt if cell['cont'] else cell_fmt)
                 ws.write(r + i, 2 + j, txt, fmt[c['task_no']])
+                if cell['missing'] and not cell['cont']:
+                    _comment(ws, r + i, 2 + j, reasons.get((d['day'], c['name'], d['labels'].get(t, ''))))
         for j, c in enumerate(b['side']):
-            lines = []
-            for it in d['side'].get(c['task_no'], []):
-                who = 'חוסר' if it['missing'] else it['name']
-                lines.append(' '.join(x for x in (it['when'], (it['role'] + ':') if it['role'] else '', who) if x))
-            txt = '\n'.join(lines) or '—'
+            items = d['side'].get(c['task_no'], [])
+            parts, miss = [], []                    # [(טקסט, האם ריק)]
+            spans = {it['span'] for it in items}
+            if len(spans) == 1:
+                parts.append(('\u200f' + spans.pop(), 'head'))
+            for it in items:
+                role = short_role(it['role'])
+                pre = (it['when'] + ' ') if it['when'] else ''
+                if it['missing']:
+                    parts.append((f'{pre}{role + ": " if role else ""}________', 'miss'))
+                    miss += reasons.get((d['day'], c['name'], it.get('start', '')), [])
+                else:
+                    parts.append((f'{pre}{it["name"]}{f" ({role})" if role else ""}', 'ok'))
             col = 2 + nc + j
-            (ws.merge_range(r, col, r + n - 1, col, txt, sfmt) if n > 1 else ws.write(r, col, txt, sfmt))
+            if n > 1:
+                ws.merge_range(r, col, r + n - 1, col, '', sfmt)
+            if not parts:
+                ws.write(r, col, '—', sfmt)
+            elif len(parts) == 1:
+                ws.write(r, col, '\u200f' + parts[0][0], smiss if parts[0][1] == 'miss' else sfmt)
+            else:
+                rich = []
+                for k, (txt, kind) in enumerate(parts):
+                    rich += [rich_f[kind], '\u200f' + txt + ('\n' if k < len(parts) - 1 else '')]
+                ws.write_rich_string(r, col, *rich, sfmt)
+            if miss or any(kind == 'miss' for _, kind in parts):
+                _comment(ws, r, col, miss)
         r += n
-    ws.set_column(0, 0, 9)
+    ws.set_column(0, 0, 13)
     ws.set_column(1, 1, 8)
     ws.set_column(2, 1 + nc, 13)
     if ns:
@@ -453,6 +625,85 @@ def write_board_sheet(wb, ws, b):
     ws.freeze_panes(2, 2)
     ws.fit_to_pages(1, 0)
     ws.set_landscape()
+
+def _merged(rows) -> list:
+    """משמרת שנמשכת כמה ימים (למשל 48 שעות) מופיעה לחייל כשורה אחת"""
+    out = []
+    for r in sorted((r for r in rows if r['personal_id']), key=lambda r: (r['soldier_name'], r['start_min'])):
+        prev = out[-1] if out else None
+        if prev and prev['soldier_name'] == r['soldier_name'] and prev['task_no'] == r['task_no'] \
+                and prev['end_min'] == r['start_min'] and r['end_min'] - r['start_min'] >= sc.DAY:
+            out[-1] = dict(prev, end_min=r['end_min'])
+        else:
+            out.append(dict(r))
+    return out
+
+
+def soldier_cards(rows, roster, day_start, labels=None) -> dict:
+    """לו"ז אישי: לכל חייל רשימה קצרה של המשמרות שלו, לפי הסדר"""
+    multi = sc.num_days_of(rows) > 1
+    labels = labels or day_labels(sc.num_days_of(rows))
+    mine = {}
+    for r in sorted(_merged(rows), key=lambda r: r['start_min']):
+        d = sc.row_day(r)
+        mine.setdefault(r['soldier_name'], []).append({
+            'day': labels.get(d, f'יום {d}'),
+            'when': span(r['start_min'], r['end_min'], day_start),
+            'what': r['task_name'] + (f" ({short_role(r['role'])})" if r['role'] else '')})
+    names = sorted({n for _, n in roster})
+    return {'kind': 'cards', 'multi': multi, 'soldiers': [(n, mine.get(n, [])) for n in names]}
+
+
+def write_cards_sheet(wb, ws, c, per_row: int = 4):
+    """כרטיס קטן לכל חייל: השם למעלה, ומתחתיו מתי ומה. החיילים לפי א"ב מלמעלה למטה בכל עמודה,
+    כך שמוצאים את עצמך כמו בספר טלפונים. בשבצ"ק של כמה ימים יש עמודת יום."""
+    ws.right_to_left()
+    F = lambda **k: wb.add_format({'font_name': 'Arial', 'valign': 'vcenter', 'border': 1, **k})
+    name_f = F(bold=True, font_size=13, fg_color='#1c3557', font_color='#ffffff', align='center')
+    head_f = F(bold=True, font_size=10, fg_color='#e8eef5', font_color='#1c3557', align='center')
+    day_f = F(bold=True, align='center', fg_color='#f2f5f2', font_size=10, text_wrap=True)
+    when_f = F(bold=True, align='center', font_size=11)
+    what_f = F(align='right', font_size=11, text_wrap=True)
+    none_f = F(italic=True, align='center', font_color='#8a8a8a')
+    width = 3 if c['multi'] else 2                     # עמודות בכרטיס (בלי הרווח)
+    cards = c['soldiers']
+    per_col = -(-len(cards) // per_row) if cards else 0
+    for k in range(per_row):
+        col = k * (width + 1)
+        r = 0
+        for name, items in cards[k * per_col:(k + 1) * per_col]:
+            ws.merge_range(r, col, r, col + width - 1, name, name_f)
+            heads = (['יום'] if c['multi'] else []) + ['מתי', 'מה']
+            for i, h_ in enumerate(heads):
+                ws.write(r + 1, col + i, h_, head_f)
+            r += 2
+            if not items:
+                ws.merge_range(r, col, r, col + width - 1, 'אין משמרות', none_f)
+                r += 1
+            i = 0
+            while i < len(items):
+                j = i
+                while j < len(items) and items[j]['day'] == items[i]['day']:
+                    j += 1
+                if c['multi']:
+                    if j - i > 1:
+                        ws.merge_range(r, col, r + (j - i) - 1, col, items[i]['day'], day_f)
+                    else:
+                        ws.write(r, col, items[i]['day'], day_f)
+                for it in items[i:j]:
+                    ws.write(r, col + width - 2, it['when'], when_f)
+                    ws.write(r, col + width - 1, '\u200f' + it['what'] + '\u200f', what_f)
+                    r += 1
+                i = j
+            r += 1
+        if c['multi']:
+            ws.set_column(col, col, 11)
+        ws.set_column(col + width - 2, col + width - 2, 15)
+        ws.set_column(col + width - 1, col + width - 1, 19)
+        ws.set_column(col + width, col + width, 2)
+    ws.set_landscape()
+    ws.fit_to_pages(1, 0)
+
 
 # ══════════════════════════════════════════════════════════════════
 # תרשימים
@@ -696,24 +947,25 @@ def get_run(run_id: int):
 # ══════════════════════════════════════════════════════════════════
 # הרצת שיבוץ
 # ══════════════════════════════════════════════════════════════════
-def run_schedule(s_rows, t_rows, d_rows, cfg: sc.Config, days: int = 1, progress=None):
+def run_schedule(s_rows, t_rows, d_rows, cfg: sc.Config, days: int = 1, progress=None, start_date=None):
     soldiers, tasks, directives, warns = sc.build_objects(s_rows, t_rows, d_rows)
     res = sc.solve_multi(soldiers, tasks, cfg, directives, days=days, progress=progress)
     m = res['metrics']
     rows = res['rows']
     roster = [(s.sid, s.name) for s in soldiers]
     compare = sc.comparison_table(res['baseline_metrics'], m, len(soldiers))
-    stamp = datetime.datetime.now().strftime('%d/%m/%Y %H:%M')
+    stamp = now_il().strftime('%d/%m/%Y %H:%M')
     label = f'שיבוץ {stamp}' if days == 1 else f'שיבוץ ל-{days} ימים {stamp}'
     run_id = db.save_run(USER['id'], label, cfg.day_start, res['engine'], len(tasks), m,
                          res['seconds'], roster, compare.to_dict('records'), rows,
-                         extra={'num_days': days, 'absent': res['absent']})
+                         extra={'num_days': days, 'absent': res['absent'],
+                                'start_date': start_date.isoformat() if start_date else ''})
     db.log_event(USER['id'], 'run',
                  f"{len(soldiers)} חיילים, {len(tasks)} משימות, {days} ימים, כיסוי {m['coverage_pct']:.0f}%")
     ss.runs = None
     return {
         'run_id': run_id, 'label': label, 'rows': rows, 'roster': roster,
-        'num_days': days, 'absent': res['absent'],
+        'num_days': days, 'absent': res['absent'], 'start_date': start_date,
         'day_start': cfg.day_start, 'sleep_target': cfg.sleep_target,
         'num_tasks': len(tasks), 'engine': res['engine'], 'seconds': res['seconds'],
         'warnings': warns + res['warnings'],
@@ -729,151 +981,190 @@ def run_schedule(s_rows, t_rows, d_rows, cfg: sc.Config, days: int = 1, progress
     }
 
 
-def render_schedule(rows, roster, day_start, key: str, summary=None, violations=None,
-                    shortages=None, compare=None, absent=None):
-    """הצגת שבצ"ק: ציר זמן, טבלאות, והורדה. משמש גם את מסך התוצאה וגם את ההיסטוריה.
-    בשבצ"ק של כמה ימים בוחרים איזה יום להציג; קובץ ה-Excel כולל תמיד את כל הימים."""
-    absent = {int(d): [str(x) for x in sids] for d, sids in (absent or {}).items()}
-    n_days = sc.num_days_of(rows)
-    # הלוח: כל הימים בטבלה אחת, כמו שבצ"ק שנכתב ביד
-    full_board = make_board(rows, day_start)
-    st.html(board_html(full_board))
-    st.caption('X = העמדה לא פעילה בשעה הזו. משימות של יום שלם (כמו סיור ותורן מטבח) מופיעות בצד, '
-               'פעם אחת לכל יום.' + (' מתחת ללוח אפשר לבחור יום ולראות אותו על ציר זמן.' if n_days > 1 else ''))
-    day = 1
-    if n_days > 1:
-        day = st.radio('איזה יום להציג', list(range(1, n_days + 1)), horizontal=True,
-                       format_func=lambda d: f'יום {d}', key=f'day_{key}')
-    day_rows = sc.rows_of_day(rows, day)
-    gone = set(absent.get(day, []))
-    day_roster = [(sid, name) for sid, name in roster if str(sid) not in gone]
-    task_df = sc.task_table(day_rows, day_start)
-    grid_df = sc.soldier_grid(day_rows, roster, day_start, absent=gone)
+def reason_map(shortages) -> dict:
+    """(יום, משימה, שעת התחלה) → הסיבות שבגללן המשבצת ריקה"""
+    out = {}
+    if shortages is None or len(shortages) == 0:
+        return out
+    for r in pd.DataFrame(shortages).to_dict('records'):
+        role = r.get('הסמכה')
+        txt = ('' if role in (None, '—', '') else f'{role}: ') + str(r.get('סיבה', ''))
+        out.setdefault((int(r.get('יום', 1) or 1), str(r['משימה']), str(r['התחלה'])), []).append(txt)
+    return out
 
-    fig = timeline_chart(day_rows, day_roster, day_start)
-    if fig is not None:
-        st.plotly_chart(fig, key=f'tl_{key}', **FULL)
-        st.caption('כל שורה היא חייל וכל מקטע הוא משמרת. פס שקוף ברקע הוא כוננות (משימה שיתופית). '
-                   'העמידו את העכבר על מקטע כדי לראות פרטים.')
-    if gone:
-        st.caption('לא נמצאים ביום הזה: ' + ', '.join(name for sid, name in roster if str(sid) in gone))
 
-    v_grid, v_task = st.tabs(['טבלה לפי חייל', 'טבלה לפי משימה'])
-    with v_grid:
-        st.dataframe(grid_df, hide_index=True, **FULL)
-    with v_task:
-        st.dataframe(task_df, hide_index=True, **FULL)
+def _ltr(t: str) -> str:
+    """'08:00–12:00' נשאר בסדר הנכון גם בטבלה מימין לשמאל"""
+    return t if t.startswith('\u200f') else '\u2066' + t + '\u2069'
 
-    if n_days == 1:
-        sheets = {'שבצ"ק': full_board, 'לפי משימה': task_df, 'לפי חייל': grid_df}
-    else:
-        sheets = {'שבצ"ק': full_board, 'לפי משימה': sc.task_table(rows, day_start)}
-        for d in range(1, n_days + 1):
-            sheets[f'לפי חייל - יום {d}'] = sc.soldier_grid(
-                sc.rows_of_day(rows, d), roster, day_start, absent=absent.get(d, []))
-    if summary is not None and not summary.empty:
-        sheets['סיכום לחייל'] = summary
-    if violations is not None and not violations.empty:
-        sheets['חריגות לאישור'] = violations
-    if shortages is not None and not shortages.empty:
-        sheets['חוסרים'] = shortages
-    if compare is not None and not compare.empty:
-        sheets['השוואה'] = compare
-    if st.download_button('📥 הורדת השבצ"ק (Excel)' + (' — כל הימים' if n_days > 1 else ''),
-                          data=to_excel(sheets),
+
+def soldier_table(rows, day_start, labels=None) -> pd.DataFrame:
+    """שורה לכל משמרת של כל חייל: מתי, איפה, ועם מי. זה מה שהחייל צריך לדעת."""
+    multi = sc.num_days_of(rows) > 1
+    labels = labels or day_labels(sc.num_days_of(rows))
+    mates = {}
+    for r in rows:
+        if r['personal_id']:
+            mates.setdefault((r['task_no'], r['start_min']), []).append(r['soldier_name'])
+    out = []
+    for r in _merged(rows):
+        others = [n for n in mates.get((r['task_no'], r['start_min']), []) if n != r['soldier_name']]
+        out.append({'חייל': r['soldier_name'], **({'יום': labels.get(sc.row_day(r))} if multi else {}),
+                    'שעות': _ltr(span(r['start_min'], r['end_min'], day_start)),
+                    'משימה': r['task_name'], 'תפקיד': short_role(r['role']),
+                    'עם מי': ', '.join(others)})
+    return pd.DataFrame(out, columns=['חייל'] + (['יום'] if multi else []) + ['שעות', 'משימה', 'תפקיד', 'עם מי'])
+
+
+def empty_table(rows, day_start) -> pd.DataFrame:
+    """המשבצות הריקות, מתוך השורות עצמן (גם לשיבוץ ישן מההיסטוריה)"""
+    multi = sc.num_days_of(rows) > 1
+    out = [{**({'יום': sc.row_day(r)} if multi else {}), 'משימה': r['task_name'],
+            'שעות': f"{sc.fmt_clock(r['start_min'], day_start)}–{sc.fmt_clock(r['end_min'], day_start)}",
+            'הסמכה': r['role'] or '—'} for r in rows if not r['personal_id']]
+    return pd.DataFrame(out)
+
+
+def render_schedule(rows, roster, day_start, key: str, summary=None, shortages=None, absent=None, start_date=None):
+    """השבצ"ק: לוח למפקד, תצוגה לכל חייל, והורדה. משמש גם את מסך התוצאה וגם את ההיסטוריה."""
+    labels = day_labels(sc.num_days_of(rows), start_date)
+    board = make_board(rows, day_start)
+    board['reasons'] = reason_map(shortages)
+    board['day_labels'] = labels
+    sold = soldier_table(rows, day_start, labels)
+    sheets = {'שבצ"ק': board, 'לו"ז אישי': soldier_cards(rows, roster, day_start, labels)}
+    if st.download_button('📥 הורדת השבצ"ק לאקסל', data=to_excel(sheets), type='primary',
                           file_name=f'shavtzak_{key}.xlsx', key=f'dl_{key}', **FULL):
         db.log_event(USER['id'], 'download', key)
+
+    v_cmd, v_sold = st.tabs(['👔  לוח המפקד', '🪖  לכל חייל'])
+    with v_cmd:
+        st.html(board_html(board))
+        st.caption('X = העמדה לא פעילה בשעה הזו. משימות של יום שלם מופיעות בצד. '
+                   'משבצת אדומה = לא נמצא חייל מתאים; בקובץ היא נשארת ריקה, עם הערה שמסבירה למה.')
+    with v_sold:
+        names = sorted({n for _, n in roster})
+        who = st.selectbox('בחרו חייל', names, index=None, placeholder='שם החייל', key=f'who_{key}')
+        if who:
+            mine = sold[sold['חייל'] == who].drop(columns=['חייל', 'תפקיד'])
+            if (mine['עם מי'] == '').all():
+                mine = mine.drop(columns=['עם מי'])
+            if mine.empty:
+                box('info', f'ל{who} אין משמרות בשבצ"ק הזה.')
+            else:
+                small_table(mine)
+        else:
+            st.caption('בקובץ האקסל יש לשונית "לו"ז אישי": כרטיס קטן לכל חייל, עם מתי ומה.')
 
 
 def render_result(v):
     m = v['m']
+    total, short = m['slots_total'], m['short_slots']
+    filled = total - short
+    pct = 100 * filled / total if total else 100
+    secs = max(1, round(v['seconds']))
     if v['hard']:
         box('error', '🚨 נמצאה הפרה של אילוץ קשיח — אל תשתמשו בשבצ"ק הזה:<br>' + '<br>'.join(v['hard']))
-    for w in v['warnings']:
-        box('warn', '⚠️ ' + w)
-
-    if m['short_minutes'] == 0:
-        box('info', f"✅ <b>כיסוי מלא</b> — כל {m['slots_total']} התקנים מאוישים.")
+    if short == 0:
+        box('info', f'✅ <b>השבצ"ק מלא.</b> כל {total} המשבצות אוישו תוך {secs} שניות, לפי כל מה שהוגדר בקבצים. '
+                    f'אפשר להוריד ולשלוח.')
     else:
-        box('warn', f"⚠️ <b>{m['short_slots']} תקנים לא אוישו ({m['short_minutes'] / 60:.1f} שעות-עמדה).</b> "
-                    f"אין דרך לאייש אותם בלי להפר אילוץ קשיח (הסמכה, פטור, חסימה אישית או "
-                    f"שתי משימות בלעדיות באותו זמן). הפירוט והסיבה לכל חוסר מופיעים למטה.")
+        box('warn', f'<b>שובצו {pct:.0f}% מהמשבצות ({filled} מתוך {total}), תוך {secs} שניות.</b><br>'
+                    f'{short} משבצות נשארו ריקות, כי לא נמצא להן חייל שעומד בכל התנאים שהוגדרו '
+                    f'(הסמכה, פטורים, שעות חסימה וזמינות). הן מסומנות באדום בלוח ובקובץ, '
+                    f'והמפקד ממלא אותן לפי שיקול דעתו. כל השאר כבר משובץ.')
+        if not v['shortages'].empty:
+            with st.expander(f'למה {short} משבצות נשארו ריקות'):
+                why = v['shortages'].copy()
+                if 'יום' in why.columns:
+                    labs = day_labels(v.get('num_days', 1), v.get('start_date'))
+                    why['יום'] = why['יום'].map(lambda d: labs.get(int(d), d))
+                small_table(why.drop(columns=[c for c in ('סיום',) if c in why.columns])
+                               .rename(columns={'התחלה': 'שעה', 'חסרים': 'כמה חסרים'}))
+    if v['n_rest_viol']:
+        st.caption(f'בנוסף, ב-{v["n_rest_viol"]} מקרים חייל מקבל פחות מנוחה ממה שהוגדר, כדי שכל העמדות יאוישו. '
+                   f'הפירוט ב"נתוני מנוחה והוגנות" למטה.')
+    if v['warnings']:
+        with st.expander(f'הערות על הקבצים ({len(v["warnings"])})'):
+            for w in v['warnings']:
+                st.markdown(f'- {w}')
 
-    n = len(v['roster'])
-    days = v.get('num_days', 1)
-    multi = days > 1
-    rest_of = m.get('soldier_days', n) if multi else n
-    st.markdown(f"""
-    <div class="metric-row">
-      <div class="metric-card"><div class="mc-label">כיסוי עמדות</div>
-        <div class="mc-value">{m['coverage_pct']:.0f}%</div>
-        <div class="mc-sub">{n} חיילים · {v['num_tasks']} משימות{f' · {days} ימים' if multi else ''}</div></div>
-      <div class="metric-card"><div class="mc-label">מנוחה רצופה מלאה</div>
-        <div class="mc-value">{m['full_rest']}/{rest_of}</div>
-        <div class="mc-sub">{'ימי-חייל · ' if multi else ''}{m['full_night_rest']} מהם בלילה · יעד {sc.fmt_dur(v['sleep_target'])} שעות</div></div>
-      <div class="metric-card"><div class="mc-label">מנוחה קצרה מהנדרש</div>
-        <div class="mc-value">{v['n_rest_viol']}</div>
-        <div class="mc-sub">מקרים בין משמרות</div></div>
-      <div class="metric-card"><div class="mc-label">פער עומס</div>
-        <div class="mc-value">{m['load_gap']:.0f}</div>
-        <div class="mc-sub">{'ממוצע ליום, ' if multi else ''}בין העמוס ביותר לפנוי ביותר · {m['hours_gap']:.0f} שעות</div></div>
-      <div class="metric-card"><div class="mc-label">זמן חישוב</div>
-        <div class="mc-value">{v['seconds']:.0f}״</div>
-        <div class="mc-sub">מנוע: {v['engine']}</div></div>
-    </div>""", unsafe_allow_html=True)
-
-    if not v['shortages'].empty:
-        st.subheader('❌ תקנים שלא אוישו, והסיבה')
-        small_table(v['shortages'])
-
-    st.subheader('📅 השבצ"ק')
     render_schedule(v['rows'], v['roster'], v['day_start'], key=f"run{v['run_id']}",
-                    summary=v['summary'], violations=v['violations'],
-                    shortages=v['shortages'], compare=v['compare'], absent=v.get('absent'))
+                    summary=v['summary'], shortages=v['shortages'], absent=v.get('absent'),
+                    start_date=v.get('start_date'))
 
-    st.subheader('🔎 חריגות לאישור המפקד')
-    if v['violations'].empty:
-        box('info', 'אין חריגות: כל חייל מקבל את המנוחה הנדרשת אחרי כל משמרת ומנוחה רצופה מלאה.')
-    else:
-        st.caption('המקומות שבהם המערכת ויתרה על מנוחה כדי שכל עמדה תאויש. '
-                   'כיסוי העמדות תמיד קודם; אלה הפשרות שנדרשו בשבילו.')
-        small_table(v['violations'])
+    with st.expander('📊 נתוני מנוחה והוגנות, ולפני ואחרי'):
+        n = len(v['roster'])
+        days = v.get('num_days', 1)
+        multi = days > 1
+        rest_of = m.get('soldier_days', n) if multi else n
+        st.markdown(f"""
+        <div class="metric-row">
+          <div class="metric-card"><div class="mc-label">משבצות שאוישו</div>
+            <div class="mc-value">{pct:.0f}%</div>
+            <div class="mc-sub">{filled} מתוך {total} · {n} חיילים{f' · {days} ימים' if multi else ''}</div></div>
+          <div class="metric-card"><div class="mc-label">מנוחה רצופה מלאה</div>
+            <div class="mc-value">{m['full_rest']}/{rest_of}</div>
+            <div class="mc-sub">{'ימי-חייל · ' if multi else ''}{m['full_night_rest']} מהם בלילה</div></div>
+          <div class="metric-card"><div class="mc-label">מנוחה קצרה מהנדרש</div>
+            <div class="mc-value">{v['n_rest_viol']}</div>
+            <div class="mc-sub">מקרים בין משמרות</div></div>
+          <div class="metric-card"><div class="mc-label">פער עומס</div>
+            <div class="mc-value">{m['load_gap']:.0f}</div>
+            <div class="mc-sub">בין העמוס ביותר לפנוי ביותר · {m['hours_gap']:.0f} שעות</div></div>
+        </div>""", unsafe_allow_html=True)
+        if not v['violations'].empty:
+            st.markdown('**מנוחה קצרה מהנדרש**')
+            small_table(v['violations'])
+        st.markdown('**חלוקת העומס**')
+        st.plotly_chart(load_chart(v['summary']), key=f"load{v['run_id']}", **FULL)
+        st.markdown('**לפני ואחרי:** "שיבוץ בסיסי" מחקה שיבוץ ידני (לפי סדר הזמן, בכל פעם מי שעבד הכי פחות).')
+        small_table(v['compare'])
 
-    st.subheader('⚖️ חלוקת העומס')
-    if multi:
-        st.caption('העומס מוצג כממוצע ליום נוכחות, כדי שחייל שהיה חלק מהימים בבית לא ייראה כמי שעבד פחות.')
-    st.plotly_chart(load_chart(v['summary']), key=f"load{v['run_id']}", **FULL)
-    with st.expander('טבלת סיכום לכל חייל'):
-        st.dataframe(v['summary'], hide_index=True, **FULL)
 
-    st.subheader('📊 לפני ואחרי: שיבוץ בסיסי מול שיבוץ ממוטב')
-    st.caption('"שיבוץ בסיסי" מחקה את הדרך הידנית: עוברים על המשמרות לפי סדר הזמן ומשבצים בכל פעם '
-               'את החייל הפנוי שעבד הכי פחות. "שיבוץ ממוטב" הוא תוצאת האלגוריתם.')
-    small_table(v['compare'])
+def read_uploads(tf, sf):
+    """קובץ משימות וקובץ חיילים → (חיילים, משימות, הנחיות). כל קובץ יכול להיות גם קובץ אחד עם כל הלשוניות."""
+    found = {'s': None, 't': None, 'd': None}
+    for f, slot in ((sf, 's'), (tf, 't')):          # קודם הקובץ שהועלה במקום המתאים לו
+        if f is None:
+            continue
+        s_df, t_df, d_df = sc.read_workbook(f)
+        if slot == 's' and s_df is None:
+            f.seek(0)
+            s_df = pd.read_excel(f)                 # לשונית אחת בלי שם מוכר: זה קובץ החיילים
+        if slot == 't' and t_df is None:
+            f.seek(0)
+            t_df = pd.read_excel(f)
+        for k, df in (('s', s_df), ('t', t_df), ('d', d_df)):
+            if found[k] is None and df is not None:
+                found[k] = df
+    return found['s'], found['t'], found['d']
 
-    with st.expander('איך האלגוריתם הגיע לתוצאה'):
-        st.markdown('האופטימיזציה נעשית בשלושה שלבים, לפי סדר עדיפות קשיח. '
-                    'כל שלב ננעל לפני שעוברים לשלב הבא, כך ששלב מאוחר לא יכול לפגוע בשלב שקדם לו.')
-        if v['stages']:
-            small_table(pd.DataFrame(v['stages']))
 
-
-def collect_inputs(sf, tf, df_, saved_s, saved_t):
-    """מחזיר (חיילים, משימות, הנחיות), או None אם חסר משהו (ההודעה כבר הוצגה)."""
-    if sf is not None and tf is not None:
-        up_s, up_t = sc.rows_from_excel(pd.read_excel(sf), pd.read_excel(tf))
+def collect_inputs(uploads, saved_s, saved_t):
+    """מחזיר (חיילים, משימות, הנחיות), או None אם חסר משהו (ההודעה כבר הוצגה).
+    קובץ שהועלה מחליף את מה שנשמר; מה שלא הועלה נלקח מהפעם הקודמת."""
+    s_df, t_df, d_df = uploads
+    if s_df is not None or t_df is not None:
+        old_s, old_t = rows_to_frames(saved_s, saved_t)
+        s_df = s_df if s_df is not None else (old_s if saved_s else None)
+        t_df = t_df if t_df is not None else (old_t if saved_t else None)
+        if s_df is None or t_df is None:
+            st.error('חסר ' + ('קובץ חיילים' if s_df is None else 'קובץ משימות') + '. העלו אותו ונסו שוב.')
+            return None
+        up_s, up_t = frames_to_rows(s_df, t_df)
         set_roster(up_s, up_t, 'upload', f'{len(up_s)} חיילים, {len(up_t)} משימות')
         s_rows, t_rows = get_roster()
-    elif sf is not None or tf is not None:
-        st.error('כדי להחליף את הנתונים השמורים צריך להעלות גם קובץ חיילים וגם קובץ משימות.')
-        return None
     else:
         s_rows, t_rows = saved_s, saved_t
     if not s_rows or not t_rows:
-        st.error('אין נתונים להרצה. העלו קבצים או טענו נתוני דוגמה.')
+        st.error('העלו קובץ משימות וקובץ חיילים, או נסו קודם עם נתוני הדוגמה.')
         return None
-    d_rows = sc.directives_from_excel(pd.read_excel(df_)) if df_ is not None else []
-    return s_rows, t_rows, d_rows
+    if d_df is not None:
+        ss.dirs = sc.directives_from_excel(d_df)
+    elif s_df is not None:
+        ss.dirs = []
+    return s_rows, t_rows, list(ss.get('dirs') or [])
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -891,68 +1182,89 @@ with head_r:
     if st.button('יציאה', **FULL):
         sign_out()
 
-tab_names = ["🚀  שיבוץ", "📂  היסטוריה", "📖  מדריך", "📥  תבניות"]
+tab_names = ['🚀  שבצ"ק חדש', "📂  היסטוריה", "📖  איך ממלאים"]
 if USER['is_admin']:
     tab_names.append("🔐  ניהול")
 tabs = st.tabs(tab_names)
-tab_run, tab_history, tab_guide, tab_templates = tabs[:4]
+tab_run, tab_history, tab_guide = tabs[:3]
+
+def render_templates():
+    box('info', 'שני קבצים: <b>משימות</b> ו<b>חיילים</b> (או קובץ אחד עם שתי הלשוניות). '
+                'חובה רק שם לכל חייל, ושם ו"כמה אנשים" לכל משימה. כל השאר לא חובה.')
+    d_s, d_t = demo_rows()
+    s_ex, t_ex = rows_to_frames(d_s[:6], d_t)
+    st.markdown('**📋 לשונית משימות**')
+    st.dataframe(t_ex, hide_index=True, **FULL)
+    st.markdown('**👥 לשונית חיילים**')
+    st.dataframe(s_ex, hide_index=True, **FULL)
+    blank_s = pd.DataFrame(columns=list(S_COLS.values()))
+    blank_t = pd.DataFrame(columns=list(T_COLS.values()))
+    e1, e2 = st.columns(2)
+    with e1:
+        st.download_button('⬇️ תבנית ריקה',
+                           data=to_excel({'משימות': blank_t, 'חיילים': blank_s}),
+                           file_name='shavtzak_template.xlsx', key='tpl_one', **FULL)
+    with e2:
+        full_s, full_t = rows_to_frames(d_s, d_t)
+        st.download_button('⬇️ קובץ דוגמה מלא (24 חיילים, 6 משימות)',
+                           data=to_excel({'משימות': full_t, 'חיילים': full_s}),
+                           file_name='shavtzak_example.xlsx', key='ex_one', **FULL)
+    st.caption('קבצים בפורמט הישן (קובץ חיילים וקובץ משימות נפרדים, עם מספרים כמזהים) ממשיכים לעבוד.')
+
 
 # ── שיבוץ ───────────────────────────────────────────────────────
 with tab_run:
     saved_s, saved_t = get_roster()
-
-    st.markdown('#### 1. נתונים')
-    if saved_s and saved_t:
-        box('info', f'בחשבון שלכם שמורים <b>{len(saved_s)} חיילים</b> ו-<b>{len(saved_t)} משימות</b>. '
-                    f'אפשר להריץ שיבוץ מיד, או להעלות קבצים חדשים שיחליפו אותם.')
-    else:
-        box('info', 'כדי להתחיל, העלו קובץ חיילים וקובץ משימות (יש תבניות להורדה בלשונית "תבניות"), '
-                    'או טענו נתוני דוגמה כדי לראות איך המערכת עובדת.')
-
-    c1, c2, c3 = st.columns(3)
+    box('info', 'מעלים <b>קובץ משימות</b> ו<b>קובץ חיילים</b>, ולוחצים "יצירת שבצ"ק". '
+                'המערכת משבצת כל מה שאפשר. משבצת שאין לה חייל מתאים נשארת ריקה ומסומנת, והמפקד משלים אותה. '
+                'תבניות לקבצים בלשונית "איך ממלאים".')
+    ver = ss.get('roster_ver', 0)      # משתנה אחרי כל טעינה, כדי שקובץ שכבר נקלט לא ייקלט שוב
+    c1, c2 = st.columns(2)
     with c1:
-        sf = st.file_uploader('קובץ חיילים (xlsx)', type='xlsx', key='sf')
+        tf = st.file_uploader('📋 קובץ משימות', type='xlsx', key=f'tf_{ver}')
     with c2:
-        tf = st.file_uploader('קובץ משימות (xlsx)', type='xlsx', key='tf')
-    with c3:
-        df_ = st.file_uploader('הנחיות מפקד (xlsx, לא חובה)', type='xlsx', key='df')
-
-    if st.button('טעינת נתוני דוגמה (24 חיילים, 6 משימות)'):
+        sf = st.file_uploader('👥 קובץ חיילים', type='xlsx', key=f'sf_{ver}')
+    def load_demo():
         set_roster(*demo_rows(), 'demo')
-        st.rerun()
+        ss.dirs = []
+        ss.roster_ver = ss.get('roster_ver', 0) + 1
 
-    st.markdown('#### 2. הגדרות')
-    g0, g1, g2, g3 = st.columns(4)
-    with g0:
-        num_days = st.selectbox(
-            'משך השבצ"ק', list(range(1, sc.MAX_DAYS + 1)), index=0,
-            format_func=lambda d: 'יום אחד' if d == 1 else ('יומיים' if d == 2 else ('שבוע (7 ימים)' if d == 7 else f'{d} ימים')),
-            help='בשבצ"ק של כמה ימים המשימות חוזרות בכל יום. המערכת זוכרת מיום ליום כמה כל חייל כבר '
-                 'עבד ומתי סיים את המשמרת האחרונה, ומתחשבת בעמודה "ימי היעדרות" שבקובץ החיילים.')
-    with g1:
-        day_start_h = st.selectbox(
-            'שעת תחילת היממה', list(range(24)), index=6, format_func=lambda h: f'{h:02d}:00',
-            help='השבצ"ק מכסה 24 שעות מהשעה הזו. מומלץ 06:00 או 08:00, כדי שהלילה יישאר רצף אחד '
-                 'ומשימות לילה לא ייחתכו באמצע.')
-    with g2:
-        sleep_h = st.selectbox('יעד מנוחה רצופה לחייל (שעות)', [5, 6, 7, 8], index=2)
-    with g3:
-        time_limit = st.slider('זמן חישוב מרבי ליום (שניות)', 5, 120, 20, 5,
-                               help='החישוב נעצר מוקדם יותר כשאין עוד שיפור. במחלקה רגילה 20 שניות מספיקות. '
-                                    'בשבצ"ק של כמה ימים הזמן הזה הוא לכל יום בנפרד.')
+    if saved_s and saved_t:
+        st.caption(f'בלי קבצים חדשים, המערכת משתמשת בנתונים מהפעם הקודמת: {len(saved_t)} משימות, '
+                   f'{len(saved_s)} חיילים. אפשר להעלות רק את הקובץ שהשתנה.')
+    else:
+        st.button('אין לכם קבצים עדיין? נסו עם נתוני דוגמה', on_click=load_demo)
 
-    st.markdown('#### 3. הרצה')
+    with st.expander('הגדרות (לא חובה)'):
+        g0, g1, g2 = st.columns(3)
+        with g2:
+            start_date = st.date_input('תאריך התחלה', value=now_il().date(), format='DD/MM/YYYY',
+                                       help='כדי שבלוח ובלו"ז האישי יופיע היום והתאריך, ולא רק "יום 1"')
+        with g0:
+            num_days = st.selectbox(
+                'לכמה ימים', list(range(1, sc.MAX_DAYS + 1)), index=0,
+                format_func=lambda d: 'יום אחד' if d == 1 else ('יומיים' if d == 2 else ('שבוע' if d == 7 else f'{d} ימים')),
+                help='המשימות חוזרות בכל יום, והמערכת שומרת על מנוחה והוגנות לאורך כל הימים.')
+        with g1:
+            day_start = st.selectbox(
+                'שעת התחלה', list(range(0, 24 * 60, 30)), index=12,
+                format_func=lambda m: f'{m // 60:02d}:{m % 60:02d}',
+                help='השבצ"ק מכסה 24 שעות מהשעה הזו. כדאי לבחור את שעת החילוף הקבועה שלכם.')
+        st.button('טעינת נתוני דוגמה (24 חיילים, 6 משימות)', on_click=load_demo)
+
+    if ss.get('dirs'):
+        st.caption(f'📌 {len(ss.dirs)} הנחיות מפקד מהקובץ האחרון בתוקף.')
     if st.button('⚙️ יצירת שבצ"ק', type='primary', **FULL):
         done = False
         try:
-            inputs = collect_inputs(sf, tf, df_, saved_s, saved_t)
+            inputs = collect_inputs(read_uploads(tf, sf), saved_s, saved_t)
             if inputs is not None:
-                cfg = sc.Config(day_start=day_start_h * 60, sleep_target=sleep_h * 60,
-                                sleep_min=min(4, sleep_h - 1) * 60, time_limit=float(time_limit))
+                ss.roster_ver = ss.get('roster_ver', 0) + 1
+                cfg = sc.Config(day_start=day_start, sleep_target=7 * 60, sleep_min=4 * 60, time_limit=20.0)
                 bar = st.progress(0.0, text='מתחיל...') if num_days > 1 else None
-                step = (lambda d, n: bar.progress((d - 1) / n, text=f'מחשב את יום {d} מתוך {n}...')) if bar else None
-                with st.spinner('מחשב שיבוץ: כיסוי עמדות ← מנוחה ושינה ← הוגנות...'):
-                    ss.view = run_schedule(*inputs, cfg, days=num_days, progress=step)
+                step = (lambda d, n: bar.progress((d - 1) / n, text=f'משבץ את יום {d} מתוך {n}...')) if bar else None
+                with st.spinner('משבץ...'):
+                    ss.view = run_schedule(*inputs, cfg, days=num_days, progress=step, start_date=start_date)
                 done = True
         except ValueError as e:
             ss.view = None
@@ -975,18 +1287,15 @@ with tab_history:
     if hist.empty:
         box('warn', 'עדיין אין שיבוצים שמורים. כל שיבוץ שתיצרו נשמר כאן אוטומטית.')
     else:
-        st.dataframe(hist.rename(columns={
-            'id': 'מספר', 'created_at': 'נוצר', 'label': 'שם', 'num_soldiers': 'חיילים',
-            'num_tasks': 'משימות', 'short_hours': 'שעות לא מאוישות', 'coverage_pct': 'כיסוי %',
-            'rest_violations': 'חריגות מנוחה', 'full_rest': 'מנוחה מלאה',
-            'load_gap': 'פער עומס', 'solve_seconds': 'זמן חישוב (שנ׳)'}), hide_index=True, **FULL)
+        small_table(hist[['label', 'num_soldiers', 'num_tasks']].rename(columns={
+            'label': 'שבצ"ק', 'num_soldiers': 'חיילים', 'num_tasks': 'משימות'}))
         options = {f"#{r['id']} · {r['label']}": int(r['id']) for _, r in hist.iterrows()}
         chosen = st.selectbox('הצגת שיבוץ', list(options))
         run, rows = get_run(options[chosen])
         if run:
             render_schedule(rows, run['roster'], run['day_start'], key=f"hist{run['id']}",
-                            compare=pd.DataFrame(run['compare']),
-                            absent=run.get('extra', {}).get('absent'))
+                            absent=run.get('extra', {}).get('absent'),
+                            start_date=run.get('extra', {}).get('start_date'))
         st.markdown('---')
         if st.button('🗑️ מחיקת כל ההיסטוריה שלי'):
             db.delete_runs(USER['id'])
@@ -995,6 +1304,8 @@ with tab_history:
 
 # ── מדריך ───────────────────────────────────────────────────────
 with tab_guide:
+    render_templates()
+    st.markdown('---')
     st.markdown("""
 ### איך המערכת מחליטה
 
@@ -1006,9 +1317,47 @@ with tab_guide:
 3. **הוגנות.** איזון העומס בין החיילים. העומס משוקלל: שעות × עצימות המשימה, ושעת לילה נחשבת 1.5 שעות.
 
 **אילוצים קשיחים (לא מופרים אף פעם):** הסמכה נדרשת · פטורים, חסימות אישיות ותפקידים חסומים ·
-חייל לא נמצא בשתי משימות בלעדיות באותו זמן · חייל לא תופס שני תקנים באותה משמרת · הנחיות מפקד.
+חייל לא נמצא בשתי משימות באותו זמן, אלא אם מותר להן לחפוף · חייל לא תופס שני תקנים באותה משמרת ·
+משימה "מאותו צוות" מקבלת חיילים מצוות אחד · הנחיות מפקד.
 
-**כוננות (משימה שיתופית):** מותרת במקביל לכל משימה אחרת, ואינה נחשבת הפרעה למנוחה.
+### מה ממלאים
+
+שני קבצים: **משימות** ו**חיילים**. אפשר גם קובץ אחד עם שתי הלשוניות.
+**חובה רק שלושה דברים:** שם לכל חייל, ושם ו"כמה אנשים" לכל משימה. כל שאר העמודות לא חובה, ותא ריק מקבל
+ברירת מחדל סבירה. מזהים חיילים ומשימות **לפי השם**, ולכן כדאי שלכל אחד יהיה שם אחר.
+
+### לשונית חיילים
+
+| עמודה | הסבר | דוגמה |
+|---|---|---|
+| שם מלא | **חובה.** משמש גם כמזהה | נועם לוי |
+| הסמכות | תפקידים והסמכות, בפסיק | נהג, חובש |
+| צוות | לא חובה. למשימות שבהן משבצים רק אנשים מאותו צוות | צוות א |
+| פטורים | שמות משימות או קבוצות שהחייל פטור מהן | מטבח, עמדות |
+| שעות חסימה | מתי החייל לא זמין, בכל יום | 08:30-12:00 |
+| ימי היעדרות | באילו ימים של השבצ"ק החייל לא נמצא (מספר יום, לא תאריך) | 3-4 |
+| מספר אישי | לא חובה | 7001 |
+
+### לשונית משימות
+
+| עמודה | הסבר | דוגמה |
+|---|---|---|
+| שם המשימה | **חובה.** משמש גם כמזהה | ש"ג |
+| כמה אנשים | **חובה.** כמה חיילים בכל משמרת | 2 |
+| משך משמרת (שעות) | ריק = משמרת אחת לכל שעות הפעילות (למשל כוננות של יום שלם) | 4 |
+| שעות פעילות | ריק = כל היממה | 06:00-20:00 |
+| הסמכה נדרשת | הסמכה לכל תקן, בפסיק. `א / ב` = מספיקה אחת מהן | מפקד, נהג סוואנה / נהג טיגריס |
+| קבוצה | לא חובה. מקבץ משימות דומות, ומופיע ככותרת בלוח | עמדות |
+| יכולה לחפוף עם | `הכל`, או שמות משימות/קבוצות. ריק = לא חופפת עם שום דבר | עמדות |
+| מאותו צוות | V = כל המשובצים במשמרת מאותו צוות | V |
+| מנוחה אחרי משמרת (שעות) | לא חובה. מנוחה נדרשת אחרי משמרת | 8 |
+| עצימות (1-10) | לא חובה. כמה המשימה קשה; משפיע על ההוגנות | 7 |
+| קריטיות (1-10) | לא חובה. כשיש חוסר, משימה קריטית מאוישת קודם | 9 |
+| תפקידים חסומים | לא חובה. מי לא משובץ למשימה | מפקד |
+
+**חפיפה:** משימה שכתוב בה "יכולה לחפוף עם" היא משימה מסוג כוננות. מי שמשובץ אליה יכול באותו זמן לעשות את
+המשימות שכתובות שם, והיא לא נחשבת הפרעה למנוחה. למשל כוננות עם `עמדות`: חייל בכוננות יכול גם לשמור בעמדה,
+אבל לא לצאת לסיור.
 
 ### איך כותבים שעות
 
@@ -1020,29 +1369,12 @@ with tab_guide:
 | `8-12, 16-20` | שני חלונות נפרדים |
 | `all` או תא ריק | במשימה: כל היממה. בחסימת חייל: תא ריק = אין חסימה |
 
-### קובץ חיילים
-
-| עמודה | הסבר | דוגמה |
-|---|---|---|
-| מספר אישי | מזהה ייחודי | 7001 |
-| שם מלא | שם להצגה | נועם לוי |
-| פטורים | מס"ד של משימות שהחייל פטור מהן | 104, 105 |
-| הסמכות | תפקידים והסמכות | נהג, חובש |
-| שעות חסימה | מתי החייל לא זמין, בכל יום | 08:30-12:00 |
-| ימי היעדרות | לא חובה. באילו ימים של השבצ"ק החייל לא נמצא | 3-4 |
-
 ### שבצ"ק של כמה ימים
 
-בלשונית "שיבוץ" בוחרים את משך השבצ"ק: מיום אחד ועד שבוע. המשימות חוזרות על עצמן בכל יום.
-היום הראשון של השבצ"ק הוא יום 1, זה שאחריו יום 2, וכן הלאה.
+בלשונית "שיבוץ" בוחרים את משך השבצ"ק: מיום אחד ועד שבוע. המשימות חוזרות על עצמן בכל יום, והמערכת זוכרת מיום
+ליום מי עבד כמה ומתי סיים, כדי לשמור על מנוחה והוגנות לאורך כל התקופה.
 
-המערכת משבצת יום אחרי יום, וכל יום "זוכר" את הימים שלפניו:
-
-- **מנוחה.** מי שסיים משמרת בסוף היום לא יקבל משמרת בתחילת היום שאחריו, אם יש מי שיחליף אותו.
-- **הוגנות.** מי שעבד הרבה אתמול יעבוד פחות היום, כך שהעומס מתאזן לאורך כל התקופה.
-- **היעדרות.** חייל שלא נמצא לא משובץ, וכשהוא חוזר הוא לא נדרש "להשלים" את מה שהחסיר.
-
-בעמודה **ימי היעדרות** כותבים:
+בעמודה **ימי היעדרות** כותבים מספר יום בשבצ"ק (היום הראשון הוא 1):
 
 | כותבים | המשמעות |
 |---|---|
@@ -1051,66 +1383,17 @@ with tab_guide:
 | `2(8-12)` | ביום 2 בלבד לא זמין מ-08:00 עד 12:00 |
 | `1, 4(14-18), 6-7` | אפשר לשלב, עם פסיק בין הפריטים |
 
-ההבדל בין שתי העמודות: "שעות חסימה" חוזרת בכל יום, ו"ימי היעדרות" היא ליום מסוים.
-
-### קובץ משימות
-
-| עמודה | הסבר | דוגמה |
-|---|---|---|
-| מס"ד משימה | מזהה | 101 |
-| שם המשימה | שם קצר | ש"ג |
-| סד"כ נדרש למשימה | כמה חיילים בכל משמרת | 2 |
-| משך משמרת | בשעות (אפשר גם 1.5) | 4 |
-| שעות מנוחה בין משימות | מנוחה נדרשת אחרי משמרת | 8 |
-| אישור חפיפה בין משימות | TRUE = כוננות / משימה שיתופית | FALSE |
-| שעות פעילות | מתי המשימה פעילה | all |
-| הסמכה נדרשת | הסמכה לכל תקן; תקנים בלי הסמכה נשארים פתוחים לכולם | מפקד, נהג |
-| דירוג עצימות משימה (1-10) | כמה המשימה קשה; משפיע על חישוב ההוגנות | 7 |
-| תפקידים חסומים | מי לא משובץ למשימה | מפקד |
-| קריטיות (1-10) | לא חובה. כשיש חוסר, משימה קריטית מאוישת קודם | 9 |
-
 ### הנחיות מפקד (לא חובה)
 
-קובץ שלישי עם העמודות: **מספר אישי · מס"ד משימה · סוג · שעות**.
-בעמודה "סוג" כותבים `חובה` (החייל חייב לקבל משמרת במשימה הזו) או `אסור` (החייל לא ישובץ אליה).
+לשונית שלישית בשם **הנחיות**, עם העמודות: **חייל · משימה · סוג · שעות**. כותבים את שם החייל ואת שם המשימה.
+בעמודה "סוג" כותבים `חובה` (החייל חייב לקבל משמרת במשימה) או `אסור` (החייל לא ישובץ אליה).
 העמודה "שעות" מצמצמת את ההנחיה לחלון זמן, למשל `22-2`.
-בשבצ"ק של כמה ימים ההנחיות חלות על כל יום.
 """)
 
 # ── תבניות ──────────────────────────────────────────────────────
-with tab_templates:
-    box('info', 'הורידו את שלושת הקבצים, מלאו אותם בנתונים שלכם, והעלו אותם בלשונית "שיבוץ". '
-                'כדאי לשמור על שמות העמודות כמו שהם.')
-    d_s, d_t = demo_rows()
-    s_ex, t_ex = rows_to_frames(d_s[:6], d_t)
-    dir_ex = pd.DataFrame([{'מספר אישי': 7003, 'מס"ד משימה': 101, 'סוג': 'אסור', 'שעות': ''},
-                           {'מספר אישי': 7002, 'מס"ד משימה': 105, 'סוג': 'חובה', 'שעות': '22-2'}])
-    st.markdown('**👥 תבנית חיילים**')
-    st.dataframe(s_ex, hide_index=True, **FULL)
-    st.download_button('⬇️ הורדת תבנית חיילים', data=to_excel({'Soldiers': s_ex}),
-                       file_name='Soldiers_template.xlsx', key='tpl_s')
-    st.markdown('**📋 תבנית משימות**')
-    st.dataframe(t_ex, hide_index=True, **FULL)
-    st.download_button('⬇️ הורדת תבנית משימות', data=to_excel({'Tasks': t_ex}),
-                       file_name='Tasks_template.xlsx', key='tpl_t')
-    st.markdown('**📌 תבנית הנחיות מפקד (לא חובה)**')
-    st.dataframe(dir_ex, hide_index=True, **FULL)
-    st.download_button('⬇️ הורדת תבנית הנחיות', data=to_excel({'Directives': dir_ex}),
-                       file_name='Directives_template.xlsx', key='tpl_d')
-    st.markdown('---')
-    st.markdown('**🗂️ קובצי דוגמה מלאים** — 24 חיילים ו-6 משימות, מוכנים להעלאה כמו שהם')
-    full_s, full_t = rows_to_frames(d_s, d_t)
-    e1, e2 = st.columns(2)
-    with e1:
-        st.download_button('⬇️ קובץ חיילים לדוגמה', data=to_excel({'Soldiers': full_s}),
-                           file_name='Soldiers_example.xlsx', key='ex_s', **FULL)
-    with e2:
-        st.download_button('⬇️ קובץ משימות לדוגמה', data=to_excel({'Tasks': full_t}),
-                           file_name='Tasks_example.xlsx', key='ex_t', **FULL)
-
 # ── ניהול (למנהל המערכת בלבד) ───────────────────────────────────
 if USER['is_admin']:
-    with tabs[4]:
+    with tabs[3]:
         st.markdown('### 🔐 נתוני שימוש במערכת')
         st.caption('המסך הזה מוצג רק למנהל המערכת. משתמשים רגילים רואים רק את הנתונים של עצמם.')
         if db.status()['backend'] == 'postgres':

@@ -283,6 +283,10 @@ def _now(shift_days: int = 0) -> str:
 MIGRATIONS = [
     ('soldiers', 'absences', "TEXT NOT NULL DEFAULT ''"),
     ('runs', 'extra_json', "TEXT NOT NULL DEFAULT '{}'"),
+    ('soldiers', 'team', "TEXT NOT NULL DEFAULT ''"),
+    ('tasks', 'group_name', "TEXT NOT NULL DEFAULT ''"),
+    ('tasks', 'overlap', "TEXT NOT NULL DEFAULT ''"),
+    ('tasks', 'same_team', "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -447,38 +451,65 @@ def _flag(v) -> int:
     return 1 if (v is True or _txt(v).lower() in ('true', '1', '1.0', 'כן')) else 0
 
 
+def _overlap_txt(v) -> str:
+    """עמודת החפיפה נשמרת כטקסט: 'הכל', ריק, או רשימת משימות/קבוצות"""
+    if v is True:
+        return 'הכל'
+    t = _txt(v)
+    return '' if t.lower() in ('false', '0', '0.0', 'לא') else ('הכל' if t.lower() in ('true', '1', '1.0', 'כן') else t)
+
+
 def save_roster(user_id: int, s_rows: list, t_rows: list):
     """מחליף את רשימות החיילים והמשימות של המשתמש."""
     soldiers = [(user_id, _txt(r.get('personal_id')).removesuffix('.0'), _txt(r.get('full_name')),
                  _txt(r.get('exemptions')).removesuffix('.0'), _txt(r.get('roles')),
-                 _txt(r.get('blocked_hours')), _txt(r.get('absences')).removesuffix('.0'))
+                 _txt(r.get('blocked_hours')), _txt(r.get('absences')).removesuffix('.0'),
+                 _txt(r.get('team')))
                 for r in s_rows]
-    tasks = [(user_id, int(_num(r.get('task_no'))), _txt(r.get('name')),
-              max(1, int(_num(r.get('required'), 1))), _num(r.get('shift_hours'), 1) or 1,
-              _num(r.get('rest_hours'), 0), _flag(r.get('shared')), _txt(r.get('active_hours')),
-              _txt(r.get('required_roles')), int(_num(r.get('intensity'), 1) or 1),
-              _txt(r.get('blocked_roles')), int(_num(r.get('priority'), 5) or 5)) for r in t_rows]
+    tasks = []
+    for r in t_rows:
+        ov = _overlap_txt(r.get('shared'))
+        tasks.append((user_id, int(_num(r.get('task_no'))), _txt(r.get('name')),
+                      max(1, int(_num(r.get('required'), 1))), _num(r.get('shift_hours'), 0),
+                      _num(r.get('rest_hours'), 0), 1 if ov == 'הכל' else 0, _txt(r.get('active_hours')),
+                      _txt(r.get('required_roles')), int(_num(r.get('intensity'), 1) or 1),
+                      _txt(r.get('blocked_roles')), int(_num(r.get('priority'), 5) or 5),
+                      _txt(r.get('group')), ov, _flag(r.get('same_team'))))
 
     def work(cur):
         cur.execute(_sql('DELETE FROM soldiers WHERE user_id = ?'), (user_id,))
         cur.execute(_sql('DELETE FROM tasks WHERE user_id = ?'), (user_id,))
         if soldiers:
             _insert_rows(cur, 'soldiers', ['user_id', 'personal_id', 'full_name', 'exemptions',
-                                           'roles', 'blocked_hours', 'absences'], soldiers)
+                                           'roles', 'blocked_hours', 'absences', 'team'], soldiers)
         if tasks:
             _insert_rows(cur, 'tasks', ['user_id', 'task_no', 'name', 'required', 'shift_hours',
                                         'rest_hours', 'shared', 'active_hours', 'required_roles',
-                                        'intensity', 'blocked_roles', 'priority'], tasks)
+                                        'intensity', 'blocked_roles', 'priority',
+                                        'group_name', 'overlap', 'same_team'], tasks)
     _transaction(work)
 
 
 def load_roster(user_id: int):
-    s_rows = _rows('SELECT personal_id, full_name, exemptions, roles, blocked_hours, absences '
+    s_rows = _rows('SELECT personal_id, full_name, exemptions, roles, blocked_hours, absences, team '
                    'FROM soldiers WHERE user_id = ? ORDER BY id', (user_id,))
     t_rows = _rows('SELECT task_no, name, required, shift_hours, rest_hours, shared, active_hours, '
-                   'required_roles, intensity, blocked_roles, priority '
+                   'required_roles, intensity, blocked_roles, priority, group_name, overlap, same_team '
                    'FROM tasks WHERE user_id = ? ORDER BY id', (user_id,))
-    return s_rows, t_rows
+    s_rows = [dict(r) for r in s_rows]
+    out = []
+    for r in t_rows:
+        r = dict(r)
+        r['group'] = r.pop('group_name', '') or ''
+        ov = r.pop('overlap', '') or ''
+        r['shared'] = ov if ov else bool(r.get('shared'))
+        r['same_team'] = bool(r.get('same_team'))
+        if not r.get('shift_hours'):
+            r['shift_hours'] = ''          # 0 = משמרת אחת לכל חלון הפעילות
+        if not r.get('task_no'):
+            r['task_no'] = ''
+        out.append(r)
+    return s_rows, out
 
 
 # ══════════════════════════════════════════════════════════════════

@@ -1,6 +1,6 @@
 """
 test_scheduler.py — בדיקות אוטומטיות למנוע השיבוץ.
-
+ 
 הרצה:   python test_scheduler.py        (או:  pytest test_scheduler.py)
 
 כל בדיקה מתארת תרחיש קטן שבו ברור מראש מה התוצאה הנכונה.

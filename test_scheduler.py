@@ -386,3 +386,102 @@ if __name__ == '__main__':
             traceback.print_exc()
     print(f'\n{len(tests) - failed}/{len(tests)} בדיקות עברו')
     sys.exit(1 if failed else 0)
+
+
+# ── גרסה 3: משוב ממשתמשים ────────────────────────────────────────
+def _build(s_rows, t_rows, d_rows=None):
+    return sc.build_objects(s_rows, t_rows, d_rows or [])
+
+
+def test_names_instead_of_numbers():
+    # בלי מספר אישי ובלי מס"ד: השם הוא המזהה, ופטורים והנחיות נכתבים לפי שם המשימה
+    s_rows = [{'full_name': 'דנה', 'exemptions': 'מטבח'}, {'full_name': 'רון'}, {'full_name': 'גיל'}]
+    t_rows = [{'name': 'ש"ג', 'required': 1, 'shift_hours': 4},
+              {'name': 'מטבח', 'required': 1, 'shift_hours': 12, 'active_hours': '8-20'}]
+    d_rows = [{'personal_id': 'רון', 'task_no': 'ש"ג', 'kind': 'אסור', 'hours': ''}]
+    S_, T_, D_, W = _build(s_rows, t_rows, d_rows)
+    assert [s.sid for s in S_] == ['דנה', 'רון', 'גיל'] and not W
+    assert sorted(t.tid for t in T_) == [1, 2]
+    kitchen = next(t for t in T_ if t.name == 'מטבח')
+    assert S_[0].exempt == {kitchen.tid}
+    assert D_[0].sid == 'רון' and D_[0].tid == next(t.tid for t in T_ if t.name == 'ש"ג')
+    res = run(S_, T_, D_)
+    assert 'רון' not in {sid for v in who(res, 'ש"ג').values() for sid in v}
+    assert 'דנה' not in {sid for v in who(res, 'מטבח').values() for sid in v}
+
+
+def test_role_alternatives():
+    # "נהג סוואנה / נהג טיגריס" = אחת מהשתיים מספיקה
+    soldiers = [S(1, roles='נהג טיגריס'), S(2)]
+    res = run(soldiers, [T(1, 'כרמל', 1, 24, 0, False, roles='נהג סוואנה / נהג טיגריס')])
+    assert res['metrics']['short_slots'] == 0
+    assert who(res, 'כרמל') == {('06:00', '06:00'): ['1']}
+
+
+def test_blank_shift_is_whole_window():
+    t, _ = sc.task_from_row({'task_no': 1, 'name': 'מטבח', 'required': 1, 'shift_hours': '',
+                             'active_hours': '08:00-21:00'})
+    shifts, _ = sc.prepare([S(1)], [t], Config(day_start=360))
+    assert [(sh.start, sh.end) for sh in shifts] == [(120, 900)]     # משמרת אחת של 13 שעות
+
+
+def test_overlap_with_specific_task_or_group():
+    # כרמל (כוננות) יכולה לחפוף עם עמדות, אבל לא עם החמ"ל
+    s_rows = [{'full_name': 'א', 'roles': 'חמליסט'}, {'full_name': 'ב'}]
+    t_rows = [{'name': 'כרמל', 'required': 2, 'shift_hours': 24, 'shared': 'עמדות'},
+              {'name': 'עמדה צפונית', 'required': 1, 'shift_hours': 24, 'group': 'עמדות'},
+              {'name': 'חמ"ל', 'required': 1, 'shift_hours': 24, 'required_roles': 'חמליסט', 'priority': 9}]
+    S_, T_, _, W = _build(s_rows, t_rows)
+    assert not W
+    carmel = T_[0]
+    assert carmel.ok_with == {T_[1].tid} and carmel.soft and not carmel.shared
+    res = run(S_, T_)
+    # רק ב' פנוי לכרמל ולעמדה; א' בחמ"ל ולכן לא בכרמל → חוסר אחד בכרמל
+    assert who(res, 'עמדה צפונית') == {('06:00', '06:00'): ['ב']}
+    assert who(res, 'חמ"ל') == {('06:00', '06:00'): ['א']}
+    assert who(res, 'כרמל') == {('06:00', '06:00'): ['ב']}
+    assert res['metrics']['short_slots'] == 1
+
+
+def test_same_team():
+    s_rows = [{'full_name': f'{tm}{i}', 'team': tm} for tm in 'אב' for i in range(3)]
+    t_rows = [{'name': 'כוננות', 'required': 3, 'shift_hours': 8, 'same_team': 'כן', 'rest_hours': 0}]
+    S_, T_, _, W = _build(s_rows, t_rows)
+    res = run(S_, T_)
+    assert res['metrics']['short_slots'] == 0
+    team_of = {s.sid: s.team for s in S_}
+    for names in who(res, 'כוננות').values():
+        assert len({team_of[n] for n in names}) == 1, names
+
+
+def test_read_workbook_and_board_groups(tmp_path):
+    import pandas as pd
+    path = tmp_path / 'one.xlsx'
+    with pd.ExcelWriter(path) as w:
+        pd.DataFrame({'שם מלא': ['א', 'ב', 'ג'], 'הסמכות': ['', '', '']}).to_excel(w, 'חיילים', index=False)
+        pd.DataFrame({'שם המשימה': ['ש"ג', 'כרמל'], 'כמה אנשים': [1, 2], 'משך משמרת (שעות)': [4, None],
+                      'קבוצה': ['עמדות', 'כוננות'], 'יכולה לחפוף עם': ['', 'עמדות']}).to_excel(w, 'משימות', index=False)
+    s_df, t_df, d_df = sc.read_workbook(path)
+    assert d_df is None and len(s_df) == 3 and len(t_df) == 2
+    sr, tr = sc.rows_from_excel(s_df, t_df)
+    S_, T_, _, W = _build(sr, tr)
+    assert not W and T_[1].shift == 0 and T_[1].ok_with == {T_[0].tid}
+    res = sc.solve_multi(S_, T_, Config(time_limit=5), [], days=1)
+    b = sc.board(res['rows'], 360)
+    assert [c['name'] for c in b['columns']] == ['ש"ג'] and [c['name'] for c in b['side']] == ['כרמל']
+    assert sc.board_header_groups(b) == [('עמדות', 1), ('משימות ליום שלם', 1)]
+
+
+def test_shift_longer_than_a_day_keeps_the_same_crew():
+    # משמרת של 48 שעות: אותם שני חיילים ביום 1 וביום 2, וצוות חדש ביום 3
+    s_rows = [{'full_name': f'ח{i}'} for i in range(10)]
+    t_rows = [{'name': 'כוננות', 'required': 2, 'shift_hours': 48, 'shared': 'הכל'},
+              {'name': 'ש"ג', 'required': 1, 'shift_hours': 4}]
+    S_, T_, D_, W = sc.build_objects(s_rows, t_rows, [])
+    res = sc.solve_multi(S_, T_, Config(day_start=480, time_limit=5), D_, days=4)
+    crew = {}
+    for r in res['rows']:
+        if r['task_name'] == 'כוננות':
+            crew.setdefault(r['start_min'] // sc.DAY + 1, set()).add(r['soldier_name'])
+    assert crew[1] == crew[2] and crew[3] == crew[4] and len(crew[1]) == 2
+    assert not [w for w in res['warnings'] if 'כוננות' in w]

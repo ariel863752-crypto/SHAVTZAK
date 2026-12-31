@@ -224,12 +224,50 @@ def _norm_id(val) -> str:
     return s[:-2] if s.endswith('.0') else s
 
 
+def _norm_name(val) -> str:
+    """שם להשוואה: בלי רווחים כפולים, עם גרש וגרשיים אחידים"""
+    s = re.sub(r'\s+', ' ', str(val).strip())
+    return s.replace('״', '"').replace('׳', "'").replace('`', "'").lower()
+
+
+_ALL_WORDS = _TRUE_WORDS | {'all', 'הכל', 'הכול', 'כל המשימות', '*'}
+_NO_WORDS = {'false', '0', '0.0', 'לא', 'no', 'n', 'שקר'}
+
+
+def parse_overlap(val):
+    """עמודת החפיפה: 'הכל' (או TRUE) = חופפת עם כל משימה; ריק (או FALSE) = לא חופפת;
+    אחרת = רשימה של שמות משימות או קבוצות, מופרדים בפסיק."""
+    if val is True:
+        return 'all'
+    if val is False or _is_blank(val):
+        return None
+    txt = str(val).strip()
+    if txt.lower() in _ALL_WORDS:
+        return 'all'
+    if txt.lower() in _NO_WORDS:
+        return None
+    return set(_split_list(txt))
+
+
+def role_options(role) -> list:
+    """הסמכה של תקן. "נהג סוואנה / נהג טיגריס" או "נהג סוואנה או נהג טיגריס" = אחת מהן מספיקה."""
+    if role is None:
+        return []
+    return [x.strip() for x in re.split(r'\s*/\s*|\s+או\s+|\s*\|\s*', str(role)) if x.strip()]
+
+
+def has_role(role, roles) -> bool:
+    return role is None or any(r in roles for r in role_options(role))
+
+
 @dataclass
 class Soldier:
     sid: str
     name: str
     exempt: set = field(default_factory=set)        # מס"ד משימות שהחייל פטור מהן
     roles: set = field(default_factory=set)         # הסמכות / תפקידים
+    team: str = ''                                  # צוות / מסגרת (לא חובה)
+    exempt_raw: list = field(default_factory=list)  # הפטורים כפי שנכתבו (שמות או מספרים)
     blocked_clock: list = field(default_factory=list)
     blocked: list = field(default_factory=list)     # על ציר היממה (מתמלא ב-prepare)
     absent_days: set = field(default_factory=set)   # ימים שלמים שבהם החייל לא נמצא (1 = היום הראשון)
@@ -252,6 +290,15 @@ class Task:
     intensity: int = 5
     block_roles: set = field(default_factory=set)
     priority: int = 5          # קריטיות: על מה מוותרים אחרון כשיש חוסר
+    group: str = ''            # קבוצת משימות (עמדות, כוננות...). משמשת לתצוגה ולחפיפה
+    overlap_raw: set = field(default_factory=set)   # שמות משימות/קבוצות שמותר לחפוף איתן
+    ok_with: set = field(default_factory=set)       # מס"ד המשימות שמותר לחפוף איתן (מחושב)
+    same_team: bool = False    # כל המשובצים במשמרת מאותו צוות
+
+    @property
+    def soft(self) -> bool:
+        """משימת כוננות: מותר לחפוף איתה (עם הכל או עם משימות מסוימות), והיא לא פוגעת במנוחה"""
+        return self.shared or bool(self.ok_with)
 
     @property
     def groups(self):
@@ -287,6 +334,7 @@ class Directive:
     tid: int
     kind: str
     hours_clock: list = field(default_factory=list)   # ריק = כל משמרות המשימה
+    task_raw: str = ''                                 # המשימה כפי שנכתבה (שם או מספר)
 
 
 def parse_absences(val):
@@ -331,18 +379,23 @@ def parse_absences(val):
 def soldier_from_row(row: dict) -> tuple:
     blocked, bad = parse_ranges(row.get('blocked_hours'), blank_means_all=False)
     absent, partial, bad_abs = parse_absences(row.get('absences'))
+    name = str(row.get('full_name', '')).strip()
+    pid = row.get('personal_id')
     s = Soldier(
-        sid=_norm_id(row.get('personal_id')),
-        name=str(row.get('full_name', '')).strip(),
+        sid=name if _is_blank(pid) else _norm_id(pid),     # בלי מספר אישי, השם הוא המזהה
+        name=name,
         exempt={int(float(x)) for x in _split_list(row.get('exemptions'))
                 if re.fullmatch(r'\d+(\.0)?', x)},
+        exempt_raw=_split_list(row.get('exemptions')),
         roles=set(_split_list(row.get('roles'))),
+        team='' if _is_blank(row.get('team')) else str(row.get('team')).strip(),
         blocked_clock=blocked,
         absent_days=absent,
         day_blocked=partial,
     )
     warn = [f'חייל {s.name}: לא הצלחתי לפענח את שעות החסימה "{b}"' for b in bad]
-    warn += [f'חייל {s.name}: לא הצלחתי לפענח את ימי ההיעדרות "{b}"' for b in bad_abs]
+    warn += [f'חייל {s.name}: לא הצלחתי לפענח את ימי ההיעדרות "{b}". כותבים מספר יום בשבצ"ק '
+             f'(1 = היום הראשון), למשל 2 או 3-4, ולא תאריך' for b in bad_abs]
     return s, warn
 
 
@@ -352,15 +405,21 @@ def task_from_row(row: dict) -> tuple:
     slots = _split_list(row.get('required_roles'))
     slots = slots + [None] * max(0, req - len(slots))
     name = str(row.get('name', '')).strip()
-    shared_raw = row.get('shared')
-    shared = (shared_raw is True) or (str(shared_raw).strip().lower() in _TRUE_WORDS)
+    ov = parse_overlap(row.get('shared'))
+    st_raw = row.get('same_team')
+    same_team = (st_raw is True) or (not _is_blank(st_raw) and str(st_raw).strip().lower() in _TRUE_WORDS)
+    sh_raw = row.get('shift_hours')
     t = Task(
         tid=_to_int(row.get('task_no'), 0),
         name=name,
         req=len(slots),
-        shift=max(15, _hours_to_min(row.get('shift_hours'), 1)),
+        # משך משמרת ריק = משמרת אחת לכל חלון הפעילות
+        shift=0 if _is_blank(sh_raw) else max(15, _hours_to_min(sh_raw, 1)),
         rest=max(0, _hours_to_min(row.get('rest_hours'), 0)),
-        shared=shared,
+        shared=(ov == 'all'),
+        overlap_raw=ov if isinstance(ov, set) else set(),
+        group='' if _is_blank(row.get('group')) else str(row.get('group')).strip(),
+        same_team=same_team,
         hours_clock=hours,
         slots=slots,
         intensity=max(1, min(10, _to_int(row.get('intensity'), 1))),
@@ -380,8 +439,9 @@ def directive_from_row(row: dict) -> Optional[Directive]:
     else:
         return None
     hours, _ = parse_ranges(row.get('hours'), blank_means_all=False)
+    raw = '' if _is_blank(row.get('task_no')) else str(row.get('task_no')).strip()
     return Directive(sid=_norm_id(row.get('personal_id')),
-                     tid=_to_int(row.get('task_no'), 0), kind=kind, hours_clock=hours)
+                     tid=_to_int(row.get('task_no'), 0), kind=kind, hours_clock=hours, task_raw=raw)
 
 
 # ── קריאת קובצי Excel לשורות בפורמט אחיד ─────────────────────────
@@ -407,54 +467,56 @@ def rows_from_excel(s_df: pd.DataFrame, t_df: pd.DataFrame):
         'full_name':     _find_col(s_df, ['שם']),
         'exemptions':    _find_col(s_df, ['פטור']),
         'roles':         _find_col(s_df, ['הסמכ', 'תפקיד']),
+        'team':          _find_col(s_df, ['צוות', 'מסגרת']),
         'blocked_hours': _find_col(s_df, ['חסימה', 'חסום']),
         'absences':      _find_col(s_df, ['היעדר', 'העדר', 'חיסור']),
     }
     tc = {
         'task_no':        _find_col(t_df, ['מס"ד', 'מסד', 'מספר']),
         'name':           _find_col(t_df, ['שם']),
-        'required':       _find_col(t_df, ['סד"כ', 'סדכ', 'נדרש למשימה']),
+        'required':       _find_col(t_df, ['סד"כ', 'סדכ', 'נדרש למשימה', 'כמה', 'אנשים', 'חיילים']),
         'shift_hours':    _find_col(t_df, ['משך']),
         'rest_hours':     _find_col(t_df, ['מנוחה']),
-        'shared':         _find_col(t_df, ['חפיפה', 'שיתופי']),
+        'shared':         _find_col(t_df, ['חפיפה', 'חפוף', 'שיתופי']),
+        'group':          _find_col(t_df, ['קבוצ']),
+        'same_team':      _find_col(t_df, ['צוות']),
         'active_hours':   _find_col(t_df, ['פעילות']),
         'required_roles': _find_col(t_df, ['הסמכה']),
         'intensity':      _find_col(t_df, ['עצימות']),
         'blocked_roles':  _find_col(t_df, ['חסומים']),
         'priority':       _find_col(t_df, ['קריטיות', 'עדיפות']),
     }
-    missing = [k for k in ('personal_id', 'full_name') if sc[k] is None]
-    missing += [k for k in ('task_no', 'name', 'required') if tc[k] is None]
+    missing = [k for k in ('full_name',) if sc[k] is None]
+    missing += [k for k in ('name', 'required') if tc[k] is None]
     if missing:
         raise ValueError('לא נמצאו עמודות חובה בקבצים. ודאו שהקבצים בנויים לפי התבנית.')
 
     s_rows = []
     for _, r in s_df.iterrows():
-        if _is_blank(r.get(sc['personal_id'])) or _is_blank(r.get(sc['full_name'])):
+        if _is_blank(r.get(sc['full_name'])):
             continue
         s_rows.append({k: _cell(r, c) for k, c in sc.items()})
     t_rows = []
     for _, r in t_df.iterrows():
-        if _is_blank(r.get(tc['task_no'])) or _is_blank(r.get(tc['name'])) \
-                or _is_blank(r.get(tc['required'])):
+        if _is_blank(r.get(tc['name'])) or _is_blank(r.get(tc['required'])):
             continue
         d = {k: _cell(r, c) for k, c in tc.items()}
-        if tc['shared'] is not None:
-            d['shared'] = (r.get(tc['shared']) is True) or \
-                (str(r.get(tc['shared'])).strip().lower() in _TRUE_WORDS)
+        for k in ('shared', 'same_team'):
+            if tc[k] is not None and isinstance(r.get(tc[k]), bool):
+                d[k] = r.get(tc[k])
         t_rows.append(d)
     return s_rows, t_rows
 
 
 def directives_from_excel(d_df: pd.DataFrame) -> list:
     cols = {
-        'personal_id': _find_col(d_df, ['מספר אישי', 'אישי']),
+        'personal_id': _find_col(d_df, ['מספר אישי', 'אישי', 'חייל', 'שם']),
         'task_no':     _find_col(d_df, ['מס"ד', 'מסד', 'משימה']),
         'kind':        _find_col(d_df, ['סוג', 'הנחיה']),
         'hours':       _find_col(d_df, ['שעות']),
     }
     if cols['personal_id'] is None or cols['task_no'] is None or cols['kind'] is None:
-        raise ValueError('קובץ הנחיות המפקד חייב לכלול: מספר אישי, מס"ד משימה, סוג.')
+        raise ValueError('קובץ הנחיות המפקד חייב לכלול: חייל (שם או מספר אישי), משימה, סוג.')
     out = []
     for _, r in d_df.iterrows():
         if _is_blank(r.get(cols['personal_id'])):
@@ -475,23 +537,111 @@ def build_objects(s_rows, t_rows, d_rows=None):
             continue
         seen.add(s.sid)
         soldiers.append(s)
-    tasks, seen_t = [], set()
+    tasks, seen_t, seen_n = [], set(), set()
+    parsed = []
     for r in t_rows:
         t, w = task_from_row(r)
         warnings += w
+        parsed.append(t)
+    next_id = max([t.tid for t in parsed] + [0]) + 1
+    for t in parsed:
+        if t.tid <= 0:                  # בלי מס"ד: מספור אוטומטי
+            t.tid, next_id = next_id, next_id + 1
         if t.tid in seen_t:
             warnings.append(f'מס"ד משימה {t.tid} מופיע פעמיים — נלקחה רק השורה הראשונה')
             continue
+        if _norm_name(t.name) in seen_n:
+            warnings.append(f'המשימה "{t.name}" מופיעה פעמיים. כדאי לתת לכל משימה שם אחר, '
+                            f'כי פטורים, חפיפות והנחיות נכתבים לפי השם.')
         seen_t.add(t.tid)
+        seen_n.add(_norm_name(t.name))
         tasks.append(t)
+
+    # שמות משימות וקבוצות → מס"ד
+    by_name, by_group = {}, {}
+    for t in tasks:
+        by_name.setdefault(_norm_name(t.name), t.tid)
+        if t.group:
+            by_group.setdefault(_norm_name(t.group), set()).add(t.tid)
+    tids = {t.tid for t in tasks}
+
+    def resolve(tok):
+        """שם משימה, שם קבוצה או מס"ד → קבוצת מס"ד (ריקה אם לא נמצא)"""
+        key = _norm_name(tok)
+        if key in by_name:
+            return {by_name[key]}
+        if key in by_group:
+            return set(by_group[key])
+        if re.fullmatch(r'\d+(\.0)?', str(tok).strip()) and int(float(tok)) in tids:
+            return {int(float(tok))}
+        return set()
+
+    for t in tasks:
+        for tok in t.overlap_raw:
+            got = resolve(tok)
+            if not got:
+                warnings.append(f'משימה {t.name}: בעמודת החפיפה כתוב "{tok}", ואין משימה או קבוצה בשם הזה')
+            t.ok_with |= got - {t.tid}
+    for s in soldiers:
+        for tok in s.exempt_raw:
+            if re.fullmatch(r'\d+(\.0)?', tok) and int(float(tok)) in tids:
+                continue                    # מס"ד, כבר נקלט
+            got = resolve(tok)
+            if not got:
+                warnings.append(f'חייל {s.name}: הפטור "{tok}" לא תואם לאף משימה או קבוצה')
+            s.exempt |= got
+    teamless = [s.name for s in soldiers if not s.team]
+    if any(t.same_team and t.req > 1 for t in tasks) and teamless and len(teamless) < len(soldiers):
+        warnings.append('יש משימות "מאותו צוות", אבל לחלק מהחיילים לא כתוב צוות '
+                        f'({", ".join(teamless[:6])}{"..." if len(teamless) > 6 else ""}). '
+                        'במשימות האלה הם ישובצו רק יחד עם חיילים אחרים בלי צוות.')
+
+    name_to_sid = {}
+    for s in soldiers:
+        name_to_sid.setdefault(_norm_name(s.name), s.sid)
+    sids = {s.sid for s in soldiers}
     directives = []
     for r in (d_rows or []):
         d = directive_from_row(r)
         if d is None:
             warnings.append(f'הנחיית מפקד לא מזוהה (סוג חייב להיות "חובה" או "אסור"): {r}')
-        else:
-            directives.append(d)
+            continue
+        if d.sid not in sids and _norm_name(d.sid) in name_to_sid:
+            d.sid = name_to_sid[_norm_name(d.sid)]
+        if d.tid not in tids:
+            got = resolve(d.task_raw) if d.task_raw else set()
+            if len(got) == 1:
+                d.tid = next(iter(got))
+            elif len(got) > 1:              # הנחיה על קבוצה: הנחיה לכל משימה בקבוצה
+                for tid in sorted(got)[1:]:
+                    directives.append(Directive(sid=d.sid, tid=tid, kind=d.kind,
+                                                hours_clock=list(d.hours_clock), task_raw=d.task_raw))
+                d.tid = min(got)
+        directives.append(d)
     return soldiers, tasks, directives, warnings
+
+
+def can_overlap(t1, t2) -> bool:
+    """האם מותר לחייל להיות בשתי המשימות האלה באותו זמן"""
+    return t1.shared or t2.shared or t2.tid in t1.ok_with or t1.tid in t2.ok_with
+
+
+def read_workbook(file) -> tuple:
+    """קובץ Excel אחד עם לשוניות: חיילים, משימות, והנחיות (לא חובה).
+    מחזיר (טבלת חיילים, טבלת משימות, טבלת הנחיות או None). לשונית שלא נמצאה מוחזרת כ-None."""
+    sheets = pd.read_excel(file, sheet_name=None)
+    s_df = t_df = d_df = None
+    for name, df in sheets.items():
+        key = str(name).strip().lower()
+        cols = ' '.join(str(c) for c in df.columns)
+        if d_df is None and ('הנחי' in key or 'directive' in key or 'אילוצ' in key or 'סוג' in cols and 'שעות' in cols and len(df.columns) <= 5):
+            d_df = df
+        elif s_df is None and ('חייל' in key or 'soldier' in key or ('הסמכות' in cols and 'שם מלא' in cols)):
+            s_df = df
+        elif t_df is None and ('משימ' in key or 'task' in key or 'משך' in cols):
+            t_df = df
+    return s_df, t_df, d_df
+
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -520,15 +670,16 @@ def prepare(soldiers, tasks, cfg: Config):
                 f'ולכן נחתכה לשני חלקים. כדי שתישאר רצופה, בחרו שעת תחילת יממה שמחוץ לשעות המשימה.')
         for a, b in to_horizon(t.hours_clock, cfg.day_start):
             cur = a
+            step = t.shift or (b - a)          # 0 = משמרת אחת לכל החלון
             while cur < b:
-                end = min(cur + t.shift, b)
-                if end - cur < t.shift and not cut:
+                end = min(cur + step, b)
+                if end - cur < step and not cut and not (t.shift > DAY and end - cur == DAY):
                     warnings.append(
                         f'משימה {t.name}: חלון הפעילות אינו כפולה של משך המשמרת — '
                         f'המשמרת {fmt_clock(cur, cfg.day_start)}–{fmt_clock(end, cfg.day_start)} '
                         f'קצרה ({fmt_dur(end - cur)} שעות)')
                 sh = Shift(idx=len(shifts), task=t, start=cur, end=end)
-                sh.night = 0 if t.shared else _overlap_len(cur, end, night)
+                sh.night = 0 if t.soft else _overlap_len(cur, end, night)
                 day_min = sh.dur - sh.night
                 sh.load = t.intensity * (2 * day_min + nf2 * sh.night)
                 shifts.append(sh)
@@ -554,7 +705,7 @@ def eligibility(soldiers, shifts):
                 row.append([])
             else:
                 row.append([gi for gi, (role, _) in enumerate(sh.task.groups)
-                            if role is None or role in s.roles])
+                            if has_role(role, s.roles)])
         elig.append(row)
     return elig
 
@@ -613,6 +764,8 @@ def greedy_baseline(soldiers, shifts, elig, cfg: Config, directives=None):
         for end_rel, rest, _ in soldiers[si].carry:       # מנוחה שנשארה מאתמול
             worst = max(worst, end_rel + rest - sh.start)
         for o in busy[si]:
+            if o.task.soft:
+                continue
             if o.end <= sh.start:
                 worst = max(worst, o.end + o.task.rest - sh.start)
             elif sh.end <= o.start:
@@ -622,7 +775,8 @@ def greedy_baseline(soldiers, shifts, elig, cfg: Config, directives=None):
     def can(si, sh, gi):
         if gi not in elig[si][sh.idx] or (si, sh.idx) in in_shift or (si, sh.idx) in banned:
             return False
-        if not sh.task.shared and any(_overlaps(sh.start, sh.end, o.start, o.end) for o in busy[si]):
+        if not sh.task.shared and any(_overlaps(sh.start, sh.end, o.start, o.end)
+                                      and not can_overlap(sh.task, o.task) for o in busy[si]):
             return False
         return True
 
@@ -649,14 +803,29 @@ def greedy_baseline(soldiers, shifts, elig, cfg: Config, directives=None):
                 break
 
     order = sorted(shifts, key=lambda sh: (sh.start, sh.task.shared, -sh.task.priority, sh.idx))
+    team_of = lambda si: soldiers[si].team
     for sh in order:
+        team = None
+        if sh.task.same_team and sh.task.req > 1:
+            # בוחרים את הצוות שיש בו הכי הרבה חיילים פנויים למשמרת (ואם יש תיקו, את הפחות עמוס)
+            pool = {}
+            for si in range(n):
+                if any(can(si, sh, gi) for gi in range(len(sh.task.groups))):
+                    pool.setdefault(team_of(si), []).append(si)
+            already = {team_of(si) for (si, k) in in_shift if k == sh.idx}
+            if already:
+                team = next(iter(already))
+            elif pool:
+                team = max(pool, key=lambda tm: (min(len(pool[tm]), sh.task.req),
+                                                 -sum(load[si] for si in pool[tm]) / len(pool[tm])))
         for gi, (_, cnt) in enumerate(sh.task.groups):
             while filled.get((sh.idx, gi), 0) < cnt:
-                cands = [si for si in range(n) if can(si, sh, gi)]
+                cands = [si for si in range(n) if can(si, sh, gi)
+                         and (team is None or team_of(si) == team)]
                 if not cands:
                     break
                 best = min(cands, key=lambda si: (
-                    0 if sh.task.shared else rest_short(si, sh),
+                    0 if sh.task.soft else rest_short(si, sh),
                     load[si], len(soldiers[si].roles), si))
                 put(best, sh, gi)
     return assign
@@ -684,7 +853,7 @@ def evaluate(soldiers, shifts, assign, cfg: Config) -> dict:
     """
     by_sid = {s.sid: s for s in soldiers}
     night = night_intervals(cfg)
-    grid = _grid([sh for sh in shifts if not sh.task.shared] or shifts)
+    grid = _grid([sh for sh in shifts if not sh.task.soft] or shifts)
     windows = sleep_windows(cfg, grid, night)
     nf2 = int(round(cfg.night_load_factor * 2))
 
@@ -701,7 +870,7 @@ def evaluate(soldiers, shifts, assign, cfg: Config) -> dict:
         if (sid, k) in seen_pair:
             hard.append(f'H5: {s.name} משובץ פעמיים במשמרת {sh.task.name}')
         seen_pair.add((sid, k))
-        if role is not None and role not in s.roles:
+        if not has_role(role, s.roles):
             hard.append(f'H2: ל{s.name} אין הסמכת {role} ({sh.task.name})')
         if not _base_eligible(s, sh.task):
             hard.append(f'H3: {s.name} פטור או חסום מ{sh.task.name}')
@@ -709,6 +878,14 @@ def evaluate(soldiers, shifts, assign, cfg: Config) -> dict:
             hard.append(f'H3: {s.name} משובץ ל{sh.task.name} בשעות החסימה שלו')
         per_shift_group[k, role] = per_shift_group.get((k, role), 0) + 1
         per_soldier[sid].append(sh)
+
+    teams_in = {}
+    for sid, k, _ in assign:
+        if shifts[k].task.same_team and sid in by_sid:
+            teams_in.setdefault(k, set()).add(by_sid[sid].team)
+    for k, tm in teams_in.items():
+        if len(tm) > 1:
+            hard.append(f'H7: במשמרת של {shifts[k].task.name} יש חיילים מכמה צוותים')
 
     # ── כיסוי ─────────────────────────────────────────────────────
     shortages, short_min, short_weighted, slots_total, slot_min_total = [], 0, 0, 0, 0
@@ -729,12 +906,14 @@ def evaluate(soldiers, shifts, assign, cfg: Config) -> dict:
     stats, rest_viol, rest_cost, sleep_cost = {}, [], 0, 0
     for s in soldiers:
         mine = per_soldier[s.sid]
-        excl = sorted([sh for sh in mine if not sh.task.shared], key=lambda x: x.start)
-        for i in range(len(excl)):
-            for j in range(i + 1, len(excl)):
-                if _overlaps(excl[i].start, excl[i].end, excl[j].start, excl[j].end):
+        hard_sh = sorted([sh for sh in mine if not sh.task.shared], key=lambda x: x.start)
+        for i in range(len(hard_sh)):
+            for j in range(i + 1, len(hard_sh)):
+                if _overlaps(hard_sh[i].start, hard_sh[i].end, hard_sh[j].start, hard_sh[j].end) \
+                        and not can_overlap(hard_sh[i].task, hard_sh[j].task):
                     hard.append(f'H4: {s.name} בשתי משימות בלעדיות באותו זמן '
-                                f'({excl[i].task.name}, {excl[j].task.name})')
+                                f'({hard_sh[i].task.name}, {hard_sh[j].task.name})')
+        excl = [sh for sh in hard_sh if not sh.task.soft]      # מה שנחשב עבודה לצורך מנוחה
         # מנוחה אחרי משמרת: עלות לפי כל זוג (כמו במודל), דיווח לפי זוגות עוקבים
         for i in range(len(excl)):
             for j in range(len(excl)):
@@ -775,7 +954,7 @@ def evaluate(soldiers, shifts, assign, cfg: Config) -> dict:
         sleep_cost += best
 
         excl_min = sum(sh.dur for sh in excl)
-        shared_min = sum(sh.dur for sh in mine if sh.task.shared)
+        shared_min = sum(sh.dur for sh in mine if sh.task.soft)
         stats[s.sid] = {
             'name': s.name,
             'minutes': excl_min,
@@ -823,22 +1002,22 @@ def explain_shortages(soldiers, shifts, assign, metrics, cfg: Config) -> list:
     """לכל חוסר: מה האילוץ שמונע את האיוש"""
     busy = {s.sid: [] for s in soldiers}
     for sid, k, _ in assign:
-        if sid in busy and not shifts[k].task.shared:
+        if sid in busy and not shifts[k].task.soft:
             busy[sid].append(shifts[k])
     out = []
     for item in metrics['shortages']:
         sh, role = shifts[item['shift']], item['role']
-        qualified = [s for s in soldiers if _base_eligible(s, sh.task)
-                     and (role is None or role in s.roles)]
+        qualified = [s for s in soldiers if _base_eligible(s, sh.task) and has_role(role, s.roles)]
         avail = [s for s in qualified if _available(s, sh)]
         need = dict(sh.task.groups)[role]
         if not qualified:
-            reason = (f'אין אף חייל עם הסמכת {role}' if role
+            reason = ((f'אין אף חייל עם הסמכת {role}' if len(role_options(role)) < 2 else
+                       f'אין אף חייל עם אחת ההסמכות {" / ".join(role_options(role))}') if role
                       else 'אין אף חייל שמותר לשבץ למשימה (פטורים / תפקידים חסומים)')
         elif len(avail) < need:
             reason = (f'רק {len(avail)} חיילים מתאימים זמינים בשעות האלה (נדרשים {need}); '
                       f'{len(qualified) - len(avail)} בחסימה אישית')
-        elif sh.task.shared:
+        elif sh.task.soft:
             reason = f'{len(avail)} חיילים מתאימים, אך כולם כבר משובצים בתקן אחר של המשימה'
         else:
             reason = (f'כל {len(avail)} החיילים המתאימים והזמינים משובצים באותן שעות '
@@ -946,18 +1125,51 @@ def _solve_cpsat(soldiers, shifts, elig, cfg: Config, directives, hint_assign,
             short_terms.append(uv * (sh.dur * sh.task.priority))
 
     # ── H4: לא שתי משימות בלעדיות באותו זמן ──────────────────────
-    excl = [sh for sh in shifts if not sh.task.shared]
+    hard_sh = [sh for sh in shifts if not sh.task.shared]
+    excl = [sh for sh in hard_sh if not sh.task.soft]          # נחשב עבודה לצורך מנוחה ושינה
     excl_idx = {sh.idx for sh in excl}
     seen = set()
-    for t in sorted({sh.start for sh in excl}):
-        active = tuple(sh.idx for sh in excl if sh.start <= t < sh.end)
+    for t in sorted({sh.start for sh in hard_sh}):
+        active = tuple(sh.idx for sh in hard_sh if sh.start <= t < sh.end)
         if len(active) < 2 or active in seen:
             continue
         seen.add(active)
+        ok_pairs = [(k1, k2) for i, k1 in enumerate(active) for k2 in active[i + 1:]
+                    if can_overlap(shifts[k1].task, shifts[k2].task)]
+        if not ok_pairs:
+            for si in range(n):
+                vs = [a[si, k] for k in active if (si, k) in a]
+                if len(vs) > 1:
+                    model.AddAtMostOne(vs)
+            continue
+        # יש בזמן הזה משימות שמותר לחפוף ביניהן: אוסרים רק את הזוגות שאסור
+        okset = set(ok_pairs)
+        for i, k1 in enumerate(active):
+            for k2 in active[i + 1:]:
+                if (k1, k2) in okset or (k1, k2, None) in seen:
+                    continue
+                seen.add((k1, k2, None))
+                for si in range(n):
+                    if (si, k1) in a and (si, k2) in a:
+                        model.AddBoolOr([a[si, k1].Not(), a[si, k2].Not()])
+
+    # ── H7: משימה "מאותו צוות" — כל המשובצים במשמרת מצוות אחד ─────
+    for sh in shifts:
+        if not (sh.task.same_team and sh.task.req > 1):
+            continue
+        by_team = {}
         for si in range(n):
-            vs = [a[si, k] for k in active if (si, k) in a]
-            if len(vs) > 1:
-                model.AddAtMostOne(vs)
+            if (si, sh.idx) in a:
+                by_team.setdefault(soldiers[si].team, []).append(si)
+        if len(by_team) < 2:
+            continue
+        zs = []
+        for tm, members in by_team.items():
+            z = model.NewBoolVar(f'team_{sh.idx}_{len(zs)}')
+            for si in members:
+                model.AddImplication(a[si, sh.idx], z)
+            zs.append(z)
+        model.AddAtMostOne(zs)
 
     # ── H6: הנחיות מפקד ──────────────────────────────────────────
     for d in (directives or []):
@@ -1289,7 +1501,7 @@ def _day_soldiers(soldiers, day: int, carry: dict, prior: dict):
         if day in s.absent_days:
             continue
         out.append(Soldier(
-            sid=s.sid, name=s.name, exempt=set(s.exempt), roles=set(s.roles),
+            sid=s.sid, name=s.name, exempt=set(s.exempt), roles=set(s.roles), team=s.team,
             blocked_clock=list(s.blocked_clock) + list(s.day_blocked.get(day, [])),
             carry=list(carry.get(s.sid, [])), prior_load=prior.get(s.sid, 0)))
     return out
@@ -1300,7 +1512,7 @@ def _next_state(all_soldiers, present, shifts, assign, metrics, prior: dict):
     carry = {}
     for sid, k, _ in assign:
         sh = shifts[k]
-        if not sh.task.shared and sh.task.rest > 0 and sh.end - DAY + sh.task.rest > 0:
+        if not sh.task.soft and sh.task.rest > 0 and sh.end - DAY + sh.task.rest > 0:
             carry.setdefault(sid, []).append((sh.end - DAY, sh.task.rest, sh.task.name))
     raw = metrics['_loads_raw']
     here = {s.sid for s in present}
@@ -1391,6 +1603,10 @@ def solve_multi(soldiers, tasks, cfg: Optional[Config] = None, directives=None, 
     state = {'final': ({}, {}), 'base': ({}, {})}     # (מנוחה שעוברת, עומס מצטבר)
     out_days, rows, warn_by_day, stages, reasons = [], [], [], [], []
     final_m, base_m, engines = [], [], []
+    # משמרת ארוכה מיממה (למשל 48 שעות): אותו צוות ממשיך גם ביום הבא, עד שהמשמרת נגמרת
+    span_days = {t.tid: -(-t.shift // DAY) for t in tasks if t.shift > DAY}
+    crew = {}                                          # מס"ד משימה → מי במשמרת הנוכחית שלה
+    continuing = lambda tid, d: tid in span_days and (d - 1) % span_days[tid] != 0
 
     for d in range(1, days + 1):
         if progress:
@@ -1398,6 +1614,9 @@ def solve_multi(soldiers, tasks, cfg: Optional[Config] = None, directives=None, 
         present = _day_soldiers(soldiers, d, *state['final'])
         here = {s.sid for s in present}
         day_dir = [x for x in directives if x.sid in here or x.sid not in {s.sid for s in soldiers}]
+        for tid in span_days:
+            if continuing(tid, d):
+                day_dir += [Directive(sid=sid, tid=tid, kind='must') for sid in crew.get(tid, []) if sid in here]
         res = solve_schedule(present, tasks, cfg, day_dir, log)
         shifts = res['shifts']
         final_m.append(res['metrics'])
@@ -1424,8 +1643,15 @@ def solve_multi(soldiers, tasks, cfg: Optional[Config] = None, directives=None, 
         stages += [dict({'יום': d}, **st) for st in res['stages']]
         reasons += [dict({'יום': d}, **r) if days > 1 else r for r in res['shortage_reasons']]
 
+        for tid in span_days:
+            if not continuing(tid, d):
+                crew[tid] = [sid for sid, k, _ in res['assign'] if shifts[k].task.tid == tid]
         state['final'] = _next_state(soldiers, present, shifts, res['assign'], res['metrics'],
                                      state['final'][1])
+        for tid in span_days:                          # מי שממשיך באותה משמרת לא "נח" בין הימים
+            if continuing(tid, d + 1):
+                for sid in crew.get(tid, []):
+                    state['final'][0].pop(sid, None)
         state['base'] = _next_state(soldiers, b_present, b_shifts, b_assign, b_metrics, state['base'][1])
 
     # אזהרה שחוזרת בכל הימים מוצגת פעם אחת; אחרת עם מספר היום
@@ -1474,7 +1700,7 @@ def assignment_rows(soldiers, shifts, assign, cfg: Config) -> list:
                     'task_no': sh.task.tid, 'task_name': sh.task.name,
                     'personal_id': sid, 'soldier_name': name_of.get(sid) if sid else None,
                     'role': role, 'start_min': sh.start, 'end_min': sh.end,
-                    'shared': int(sh.task.shared),
+                    'shared': int(sh.task.soft), 'group': sh.task.group,
                 })
     return rows
 
@@ -1551,6 +1777,77 @@ def soldier_grid(rows: list, roster: list, day_start: int, absent=()) -> pd.Data
     df = pd.DataFrame(data)
     df.index = range(1, len(df) + 1)
     return df
+
+
+def board(rows: list, day_start: int) -> dict:
+    """
+    השבצ"ק בתצוגת "לוח", כמו שמפקדים כותבים אותו ביד:
+      • שורה לכל שעת התחלה של משמרת, מקובצות לפי ימים.
+      • עמודה לכל משימה עם משמרות קצרות מ-12 שעות, מסודרות לפי קבוצת המשימה. X = לא פעילה בשעה הזו.
+      • משימות של יום שלם (משמרת של 12 שעות ומעלה) מופיעות בצד, כרשימה אחת לכל יום.
+    rows: כל השורות (דקות מתחילת התקופה). מחזיר מבנה שמשמש גם את האתר וגם את קובץ ה-Excel.
+    """
+    is_side = lambda r: (r['end_min'] - r['start_min']) >= 12 * 60
+    cols, side, grp, order = {}, {}, {}, []
+    for r in rows:
+        target = side if is_side(r) else cols
+        target.setdefault(r['task_no'], r['task_name'])
+        g = r.get('group') or ''
+        grp.setdefault(r['task_no'], g)
+        if g not in order:
+            order.append(g)
+    rank = {g: i for i, g in enumerate(order)}
+    key = lambda k: (rank[grp.get(k, '')], k)
+    cols = [{'task_no': k, 'name': cols[k], 'group': grp.get(k, '')} for k in sorted(cols, key=key)]
+    side = [{'task_no': k, 'name': side[k], 'group': grp.get(k, '')} for k in sorted(side, key=key)]
+    days = []
+    for d in range(1, num_days_of(rows) + 1):
+        day_rows = rows_of_day(rows, d)
+        grid = [r for r in day_rows if not is_side(r)]
+        times = sorted({r['start_min'] for r in grid if 0 <= r['start_min'] < DAY})
+        cells = {}
+        for c in cols:
+            mine = [r for r in grid if r['task_no'] == c['task_no']]
+            for t in times:
+                here = [r for r in mine if r['start_min'] <= t < r['end_min']]
+                if not here:
+                    cells[c['task_no'], t] = None                       # המשימה לא פעילה בשעה הזו: X
+                    continue
+                started = [r for r in here if r['start_min'] == t]
+                use = started or here
+                cells[c['task_no'], t] = {
+                    'names': [r['soldier_name'] for r in use if r['soldier_name']],
+                    'missing': sum(1 for r in use if not r['personal_id']),
+                    'cont': not started,                                # המשך של משמרת שהתחילה קודם
+                }
+        lists = {}
+        for c in side:
+            mine = sorted([r for r in day_rows if r['task_no'] == c['task_no']],
+                          key=lambda r: (r['start_min'], r['role'] is None, r['role'] or '', r['soldier_name'] or ''))
+            several = len({r['start_min'] for r in mine}) > 1
+            items = []
+            for r in mine:
+                when = f"{fmt_clock(r['start_min'], day_start)}–{fmt_clock(r['end_min'], day_start)}" if several else ''
+                items.append({'role': r['role'] or '', 'when': when,
+                              'name': r['soldier_name'] or '', 'missing': not r['personal_id']})
+            lists[c['task_no']] = items
+        days.append({'day': d, 'times': times, 'labels': {t: fmt_clock(t, day_start) for t in times},
+                     'cells': cells, 'side': lists})
+    return {'kind': 'board', 'columns': cols, 'side': side, 'days': days}
+
+
+def board_header_groups(b) -> list:
+    """שורת הכותרת העליונה של הלוח: [(שם, כמה עמודות)], לפי קבוצות המשימות"""
+    out = []
+    for c in b['columns']:
+        g = c.get('group') or 'עמדות'
+        if out and out[-1][0] == g:
+            out[-1][1] += 1
+        else:
+            out.append([g, 1])
+    if b['side']:
+        out.append(['משימות ליום שלם', len(b['side'])])
+    return [tuple(x) for x in out]
 
 
 def summary_table(metrics: dict) -> pd.DataFrame:
